@@ -26,6 +26,7 @@
     "test:map-2d": "node scripts/campus-map-2d-check.mjs",
     "test:igp-projects": "node scripts/igp-projects-check.mjs",
     "test:igp-ledger": "node scripts/igp-ledger-reconciliation-tdd.mjs",
+    "test:igp-collections-sync": "node scripts/igp-collections-ledger-sync-tdd.mjs",
     "test:fiscal-budget": "node scripts/fiscal-budget-reconciliation-tdd.mjs",
     "test:ledger-modal": "node scripts/ledger-tx-modal-tdd.mjs",
     "test:ledger-filter": "node scripts/ledger-filter-running-balance-tdd.mjs",

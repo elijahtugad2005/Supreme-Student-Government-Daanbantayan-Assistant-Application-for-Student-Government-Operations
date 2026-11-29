@@ -60,11 +60,11 @@ function AccessDenied({
 
   const user = currentUser
     ? {
-        uid: currentUser.uid,
-        email: currentUser.email,
-        role: userRole,
-        name: userName,
-      }
+      uid: currentUser.uid,
+      email: currentUser.email,
+      role: userRole,
+      name: userName,
+    }
     : null;
 
   const hasRequirements = Boolean(requiredRole) || requiredPermissions.length > 0;

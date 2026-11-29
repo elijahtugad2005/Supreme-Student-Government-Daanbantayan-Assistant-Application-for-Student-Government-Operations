@@ -227,7 +227,8 @@ export function buildIgpEnterpriseChartData(igpCollections = []) {
     if (!c) continue;
     const centavos = resolveCollectionCentavos(c);
     if (centavos <= 0) continue;
-    const name = labels[c.projectType] || c.projectName || 'Other IGP';
+    const typeKey = String(c.projectType || '').toLowerCase();
+    const name = labels[typeKey] || c.projectName || 'Other IGP';
     grouped.set(name, (grouped.get(name) || 0) + centavos);
   }
 
@@ -441,12 +442,15 @@ export function computeIgpCollectionMetrics(collections = [], lockers = []) {
   for (const c of collections || []) {
     if (!c) continue;
     const centavos = resolveCollectionCentavos(c);
-    if (c.projectType === 'vending_machine') vendingCentavos += centavos;
-    else if (c.projectType === 'locker_rental') lockersCentavos += centavos;
-    else if (c.projectType === 'future_igp') customCentavos += centavos;
+    const typeKey = String(c.projectType || '').toLowerCase();
+    if (typeKey === 'vending_machine') vendingCentavos += centavos;
+    else if (typeKey === 'locker_rental') lockersCentavos += centavos;
+    else if (typeKey === 'future_igp' || centavos > 0) customCentavos += centavos;
   }
 
-  const occupied = (lockers || []).filter((l) => l?.status === 'occupied').length;
+  const occupied = (lockers || []).filter(
+    (l) => String(l?.status || '').toLowerCase() === 'occupied'
+  ).length;
   const totalLockers = (lockers || []).length;
 
   return {

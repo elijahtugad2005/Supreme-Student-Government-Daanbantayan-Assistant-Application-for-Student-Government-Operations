@@ -296,14 +296,14 @@ test('filterLedgerTrail isolates PPMP Expenses Only, IGF+IGP combined Expenses O
     ['tx_8', 'tx_7', 'tx_6']
   );
 
-  // IGP + Inflows Only includes inbound transfer from IGF -> IGP
+  // IGP + Inflows Only includes inbound transfer from IGF -> IGP AND unlinked IGP collection rows
   const igpInflows = filterLedgerTrail(trail.rows, {
     selectedPools: ['IGP'],
     direction: LEDGER_DIRECTIONS.INFLOWS,
   });
   assert.deepEqual(
     igpInflows.map((r) => r.tx.id),
-    ['tx_7']
+    ['tx_7', 'igp-col-col_legacy_1']
   );
 });
 

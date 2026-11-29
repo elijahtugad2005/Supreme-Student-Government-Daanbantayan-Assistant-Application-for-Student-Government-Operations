@@ -1,37 +1,29 @@
-// components/AuditTrail/AuditTrail.jsx
-// PURPOSE: Executive Security Audit Trail & Operational Governance Hub
-// FEATURES:
-//   - Strict clearance: President, Vice President, and Administrator only
-//   - Standardized 3-letter security codes (AAD, ADL, IAD, IUP, IDL, DAD, DDL, CDL, etc.)
-//   - Zero UID leakage (sanitized human-readable actor identities and timestamps only)
-//   - Compact differential payload summaries (concise, scannable, no raw JSON clutter)
-//   - Interactive Security Code Legend modal & quick-index reference strip
-//   - Real-time Firestore synchronization
+
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../../firebase/firebaseConfig.js';
-import { 
-  collection, 
-  query, 
-  orderBy, 
-  limit, 
-  onSnapshot 
+import {
+  collection,
+  query,
+  orderBy,
+  limit,
+  onSnapshot
 } from 'firebase/firestore';
 import { useAuth } from '../AuthContext/AuthContext.jsx';
-import { 
-  AUDIT_CODE_DEFINITIONS, 
-  normalizeAuditCode, 
-  getAuditCodeMeta 
+import {
+  AUDIT_CODE_DEFINITIONS,
+  normalizeAuditCode,
+  getAuditCodeMeta
 } from '../../services/auditService.js';
-import { 
-  ShieldAlert, 
-  History, 
-  Search, 
-  Download, 
-  RefreshCw, 
-  Clock, 
-  Filter, 
-  CheckCircle, 
+import {
+  ShieldAlert,
+  History,
+  Search,
+  Download,
+  RefreshCw,
+  Clock,
+  Filter,
+  CheckCircle,
   FolderOpen,
   HelpCircle,
   X,
@@ -240,7 +232,7 @@ function AuditTrail() {
           <span className={styles.accessDeniedBadge}>RESTRICTED CLEARANCE</span>
           <h3>Executive Security Clearance Required</h3>
           <p>
-            The Institutional System Trail is restricted exclusively to the <strong>President</strong>, 
+            The Institutional System Trail is restricted exclusively to the <strong>President</strong>,
             <strong> Vice President</strong>, and verified <strong>System Administrators</strong>.
           </p>
           <div className={styles.clearanceNote}>
@@ -263,7 +255,7 @@ function AuditTrail() {
           </div>
           <h1 className={styles.title}>System Trail</h1>
           <p className={styles.subtitle}>
-            Real-time chronological telemetry tracking executive dispatches, inventory mutations, 
+            Real-time chronological telemetry tracking executive dispatches, inventory mutations,
             official archives, and commerce integrity.
           </p>
         </div>
@@ -679,7 +671,7 @@ function AuditTrail() {
                     <div className={styles.legendCardInfo}>
                       <h5>Commerce Deletion</h5>
                       <p>
-                        Triggered when store merchandise or catalog items are purged. 
+                        Triggered when store merchandise or catalog items are purged.
                         <strong> Restricted to: Finance Secretary, Executive Secretary, President, VP, Admin.</strong>
                       </p>
                     </div>

@@ -925,10 +925,10 @@ const FundGovernance = () => {
                         ) : (
                           <span
                             className={`${styles.statusPill} ${b.ppmpStatus === PPMP_STATUSES.FRESH
-                                ? styles.statusFreshPill
-                                : b.ppmpStatus === PPMP_STATUSES.DEPLETED
-                                  ? styles.statusReversed
-                                  : styles.statusPosted
+                              ? styles.statusFreshPill
+                              : b.ppmpStatus === PPMP_STATUSES.DEPLETED
+                                ? styles.statusReversed
+                                : styles.statusPosted
                               }`}
                           >
                             {b.ppmpStatus === PPMP_STATUSES.FRESH
@@ -1010,9 +1010,9 @@ const FundGovernance = () => {
               </a>
             )}
             <span className={styles.ledgerEntryCount}>
-              {filteredLedgerRows.length === visibleTransactions.length
-                ? `${visibleTransactions.length} immutable entries`
-                : `Showing ${filteredLedgerRows.length} of ${visibleTransactions.length} entries`}
+              {filteredLedgerRows.length === ledgerTrailResult.rows.length
+                ? `${ledgerTrailResult.rows.length} immutable entries`
+                : `Showing ${filteredLedgerRows.length} of ${ledgerTrailResult.rows.length} entries`}
             </span>
           </div>
         </div>
@@ -1028,9 +1028,8 @@ const FundGovernance = () => {
               <button
                 type="button"
                 aria-pressed={ledgerSelectedPools.length === 0}
-                className={`${styles.ledgerPoolChip} ${
-                  ledgerSelectedPools.length === 0 ? styles.ledgerPoolChipActive : ''
-                }`}
+                className={`${styles.ledgerPoolChip} ${ledgerSelectedPools.length === 0 ? styles.ledgerPoolChipActive : ''
+                  }`}
                 onClick={() => setLedgerSelectedPools([])}
               >
                 <span>All Funds</span>
@@ -1045,9 +1044,8 @@ const FundGovernance = () => {
                     type="button"
                     aria-pressed={isSelected}
                     title={`Toggle ${meta.fullLabel} (select multiple to combine)`}
-                    className={`${styles.ledgerPoolChip} ${
-                      isSelected ? styles.ledgerPoolChipActive : ''
-                    }`}
+                    className={`${styles.ledgerPoolChip} ${isSelected ? styles.ledgerPoolChipActive : ''
+                      }`}
                     onClick={() =>
                       setLedgerSelectedPools((prev) => toggleLedgerPool(prev, poolKey))
                     }
@@ -1077,9 +1075,8 @@ const FundGovernance = () => {
                   key={opt.key}
                   type="button"
                   aria-pressed={ledgerDirection === opt.key}
-                  className={`${styles.ledgerDirectionBtn} ${
-                    ledgerDirection === opt.key ? styles.ledgerDirectionBtnActive : ''
-                  }`}
+                  className={`${styles.ledgerDirectionBtn} ${ledgerDirection === opt.key ? styles.ledgerDirectionBtnActive : ''
+                    }`}
                   onClick={() => setLedgerDirection(opt.key)}
                 >
                   {opt.label}
@@ -1091,9 +1088,8 @@ const FundGovernance = () => {
               <button
                 type="button"
                 aria-pressed={ledgerHideReversed}
-                className={`${styles.ledgerUtilBtn} ${
-                  ledgerHideReversed ? styles.ledgerUtilBtnActive : ''
-                }`}
+                className={`${styles.ledgerUtilBtn} ${ledgerHideReversed ? styles.ledgerUtilBtnActive : ''
+                  }`}
                 onClick={() => setLedgerHideReversed((prev) => !prev)}
                 title="Hide reversed and voided offset rows for a clean decrement sequence"
               >
@@ -1107,9 +1103,8 @@ const FundGovernance = () => {
 
               <button
                 type="button"
-                className={`${styles.ledgerUtilBtn} ${
-                  ledgerSortOrder === 'oldest' ? styles.ledgerUtilBtnActive : ''
-                }`}
+                className={`${styles.ledgerUtilBtn} ${ledgerSortOrder === 'oldest' ? styles.ledgerUtilBtnActive : ''
+                  }`}
                 onClick={() =>
                   setLedgerSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))
                 }
@@ -1169,17 +1164,17 @@ const FundGovernance = () => {
 
             {(ledgerBridgeSummary.inflowsCentavos > 0 ||
               ledgerBridgeSummary.startingCentavos === 0) && (
-              <div className={styles.ledgerBridgeStep}>
-                <span className={styles.ledgerBridgeStepLabel}>
-                  {ledgerBridgeSummary.inflowCount > 0
-                    ? `Inflows (${ledgerBridgeSummary.inflowCount})`
-                    : 'Total Collections'}
-                </span>
-                <span className={styles.ledgerBridgeValueIn}>
-                  {formatPHP(ledgerBridgeSummary.inflowsCentavos, true)}
-                </span>
-              </div>
-            )}
+                <div className={styles.ledgerBridgeStep}>
+                  <span className={styles.ledgerBridgeStepLabel}>
+                    {ledgerBridgeSummary.inflowCount > 0
+                      ? `Inflows (${ledgerBridgeSummary.inflowCount})`
+                      : 'Total Collections'}
+                  </span>
+                  <span className={styles.ledgerBridgeValueIn}>
+                    {formatPHP(ledgerBridgeSummary.inflowsCentavos, true)}
+                  </span>
+                </div>
+              )}
 
             <span className={styles.ledgerBridgeOp} aria-hidden="true">
               −
@@ -1229,7 +1224,7 @@ const FundGovernance = () => {
           )}
         </div>
 
-        {visibleTransactions.length === 0 ? (
+        {ledgerTrailResult.rows.length === 0 ? (
           <div className={styles.ledgerEmptyState}>
             No transactions posted yet. Post an authorized expense or IGF/IGP collection to build the ledger.
           </div>
@@ -1305,9 +1300,15 @@ const FundGovernance = () => {
                         {tx.refNumber || tx.id.slice(0, 8)}
                       </td>
                       <td>
-                        {tx.createdAt?.toDate
-                          ? tx.createdAt.toDate().toLocaleDateString()
-                          : new Date().toLocaleDateString()}
+                        {(() => {
+                          const rawDate = tx.createdAt || tx.postedAt;
+                          if (rawDate?.toDate) return rawDate.toDate().toLocaleDateString();
+                          if (rawDate) {
+                            const parsed = new Date(rawDate);
+                            if (!Number.isNaN(parsed.getTime())) return parsed.toLocaleDateString();
+                          }
+                          return new Date().toLocaleDateString();
+                        })()}
                       </td>
                       <td>
                         <div className={styles.ledgerFundCell}>
@@ -1439,10 +1440,10 @@ const FundGovernance = () => {
                       <td>
                         <span
                           className={`${styles.statusPill} ${tx.status === TRANSACTION_STATUSES.POSTED
-                              ? styles.statusPosted
-                              : tx.status === TRANSACTION_STATUSES.REVERSED
-                                ? styles.statusReversed
-                                : styles.statusPending
+                            ? styles.statusPosted
+                            : tx.status === TRANSACTION_STATUSES.REVERSED
+                              ? styles.statusReversed
+                              : styles.statusPending
                             }`}
                         >
                           {tx.status}
@@ -1450,7 +1451,15 @@ const FundGovernance = () => {
                       </td>
                       {canReverseFinanceLedger && (
                         <td>
-                          {tx.status === TRANSACTION_STATUSES.POSTED &&
+                          {tx.isSyntheticIgpCollection ? (
+                            <span
+                              style={{ fontSize: '0.74rem', color: '#94a3b8' }}
+                              title="Historical IGP collection — manage in IGP Projects & Lockers tab"
+                            >
+                              IGP Record
+                            </span>
+                          ) : (
+                            tx.status === TRANSACTION_STATUSES.POSTED &&
                             (tx.transactionType || '').toLowerCase() !== TRANSACTION_TYPES.REVERSAL && (
                               <button
                                 type="button"
@@ -1460,7 +1469,8 @@ const FundGovernance = () => {
                               >
                                 Reverse
                               </button>
-                            )}
+                            )
+                          )}
                         </td>
                       )}
                     </tr>

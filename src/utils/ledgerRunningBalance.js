@@ -373,21 +373,122 @@ function resolveLedgerRowImpact(tx, reversedIds, reversedRefs, accountMap) {
 }
 
 /**
+ * Converts unlinked historical `igpCollections` records (saved before companion
+ * `transactions` posting was enabled) into visible read-only `+Collection` ledger
+ * rows so every IGP income peso is traceable in the Append-Only Financial Ledger
+ * without double-counting collections that already have a linked transaction.
+ */
+export function buildUnlinkedIgpLedgerRows(
+  transactions = [],
+  igpCollections = [],
+  fundAccounts = []
+) {
+  if (!Array.isArray(igpCollections) || igpCollections.length === 0) return [];
+
+  const linkedCollectionIds = new Set();
+  const txIds = new Set();
+  const txRefs = new Set();
+  for (const tx of Array.isArray(transactions) ? transactions : []) {
+    if (!tx) continue;
+    if (tx.id) txIds.add(tx.id);
+    if (tx.refNumber) txRefs.add(tx.refNumber);
+    if (tx.igpCollectionId) linkedCollectionIds.add(tx.igpCollectionId);
+  }
+
+  const igpAccount = (Array.isArray(fundAccounts) ? fundAccounts : []).find(
+    (a) => a && (a.id === 'fund_igp_main' || a.topLevelCategory === TOP_LEVEL_FUNDS.IGP)
+  );
+  const storageLocation = igpAccount?.bankAccountReference || 'Custodial Lockbox';
+
+  const syntheticRows = [];
+  for (let i = 0; i < igpCollections.length; i += 1) {
+    const col = igpCollections[i];
+    if (!col) continue;
+
+    const isLinked =
+      (col.id && linkedCollectionIds.has(col.id)) ||
+      (col.ledgerTxId && txIds.has(col.ledgerTxId)) ||
+      (col.ledgerRefNumber && txRefs.has(col.ledgerRefNumber));
+    if (isLinked) continue;
+
+    const amountCentavos =
+      typeof col.amountCentavos === 'number' && Number.isFinite(col.amountCentavos)
+        ? Math.round(col.amountCentavos)
+        : Math.round((Number(col.amountPHP) || 0) * 100);
+    if (amountCentavos <= 0) continue;
+
+    const typeLower = String(col.projectType || '').toLowerCase();
+    const purpose =
+      typeLower === 'vending_machine'
+        ? 'Vending Machine Collection'
+        : typeLower === 'locker_rental'
+          ? 'Campus Locker Rental'
+          : col.projectName || 'IGP Collection';
+
+    const locText = col.location?.buildingName
+      ? `${col.location.buildingName}${col.location.specificSpot ? ` - ${col.location.specificSpot}` : ''}`
+      : col.buildingName || '';
+
+    const description =
+      col.notes?.trim() ||
+      (typeLower === 'vending_machine'
+        ? `Vending Machine Collection${locText ? ` (${locText})` : ''}`
+        : typeLower === 'locker_rental'
+          ? `${col.projectName || `Locker Rental${col.lockerId ? `: ${col.lockerId}` : ''}`}`
+          : col.projectName || 'IGP Revenue Collection');
+
+    const colKey = col.id || `legacy_${i + 1}`;
+    const refNumber =
+      col.ledgerRefNumber ||
+      col.referenceNumber ||
+      `IGP-${String(colKey).replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase() || 'COL'}`;
+
+    syntheticRows.push({
+      id: `igp-col-${colKey}`,
+      refNumber,
+      fundAccountId: 'fund_igp_main',
+      fundCategory: TOP_LEVEL_FUNDS.IGP,
+      transactionType: TRANSACTION_TYPES.COLLECTION,
+      expensePurpose: purpose,
+      amountCentavos,
+      payeeOrPayer: col.collectedBy?.name || 'Authorized Officer',
+      description,
+      storageLocation,
+      source: 'IGP_COLLECTION_LEGACY',
+      igpCollectionId: col.id || null,
+      projectType: col.projectType || null,
+      projectName: col.projectName || purpose,
+      createdBy: col.collectedBy?.name || 'Authorized Officer',
+      createdAt: col.collectedAt || col.createdAt || null,
+      postedAt: col.collectedAt || col.createdAt || null,
+      status: TRANSACTION_STATUSES.POSTED,
+      isSyntheticIgpCollection: true,
+    });
+  }
+
+  return syntheticRows;
+}
+
+/**
  * Walks all valid ledger transactions chronologically (oldest -> newest) in integer centavos
  * and annotates every row with its per-account `beforeCentavos` -> `afterCentavos` trail.
  *
- * Returns rows in newest-first order (matching Firestore `createdAt desc`) by default,
- * plus the computed per-account `startingBalances` and `endingBalances` maps.
+ * Includes unlinked historical `igpCollections` as visible `+Collection` inflow rows so IGP
+ * income is itemized in the ledger rather than hidden in an opaque opening balance.
  */
 export function computeLedgerRunningTrail(
   transactions = [],
   fundAccounts = [],
   igpCollections = []
 ) {
-  const txList = Array.isArray(transactions) ? transactions.filter(Boolean) : [];
+  const baseTxList = Array.isArray(transactions) ? transactions.filter(Boolean) : [];
   const accountList = Array.isArray(fundAccounts) ? fundAccounts.filter(Boolean) : [];
+  const syntheticIgpRows = buildUnlinkedIgpLedgerRows(baseTxList, igpCollections, accountList);
+  const txList = syntheticIgpRows.length > 0 ? [...baseTxList, ...syntheticIgpRows] : baseTxList;
   const accountMap = new Map(accountList.map((a) => [a.id, a]));
-  const startingBalances = computeAccountStartingBalances(txList, accountList, igpCollections);
+  // Unlinked IGP collections are now represented as explicit inflow rows in txList,
+  // so pass [] for igpCollections here to prevent double-counting in startingBalances.
+  const startingBalances = computeAccountStartingBalances(txList, accountList, []);
   const runningBalances = new Map(startingBalances);
   const { reversedIds, reversedRefs } = collectReversedKeys(txList);
 
@@ -403,6 +504,8 @@ export function computeLedgerRunningTrail(
     if (a.timestampMs !== null && b.timestampMs !== null && a.timestampMs !== b.timestampMs) {
       return a.timestampMs - b.timestampMs;
     }
+    if (a.timestampMs !== null && b.timestampMs === null) return 1;
+    if (a.timestampMs === null && b.timestampMs !== null) return -1;
     return b.originalIndex - a.originalIndex;
   });
 
