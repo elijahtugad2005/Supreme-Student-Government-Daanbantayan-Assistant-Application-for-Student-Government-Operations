@@ -356,6 +356,9 @@ function classifyDriveError(err) {
   const lower = rawMessage.toLowerCase();
 
   let hint = 'Verify Google Drive env vars on Render and ensure Google Drive API is enabled in Google Cloud Console.';
+  let needsPermission = false;
+  let communicationOk = false;
+
   if (lower.includes('invalid_grant') || lower.includes('token has been expired or revoked')) {
     hint =
       'OAuth refresh token expired or was revoked (Google Cloud apps in "Testing" expire refresh tokens after 7 days). Re-run scripts/drive-oauth-token.js, publish OAuth consent screen to Production, and update GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN on Render.';
@@ -363,19 +366,25 @@ function classifyDriveError(err) {
     hint =
       'OAuth Client ID / Client Secret mismatch. Verify GOOGLE_DRIVE_OAUTH_CLIENT_ID and GOOGLE_DRIVE_OAUTH_CLIENT_SECRET on Render match the credentials used to generate the refresh token.';
   } else if (lower.includes('storagequotaexceeded')) {
+    communicationOk = true;
     hint =
       'Service Accounts have 0 GB personal My Drive quota. Use a Google Shared Drive folder or switch Render to Option A (GOOGLE_DRIVE_OAUTH_CLIENT_ID + SECRET + REFRESH_TOKEN).';
   } else if (code === 404 || lower.includes('file not found') || lower.includes('notfound')) {
+    needsPermission = true;
+    communicationOk = true;
     hint =
-      'GOOGLE_DRIVE_FOLDER_ID returned 404. In OAuth (drive.file) mode, Google Drive ONLY lets this app see folders it created itself (manually-created Drive folders return 404 even if you own them). Fix: (1) remove GOOGLE_DRIVE_FOLDER_ID on Render so it auto-finds the app-created "SSG Document Archive" folder, OR (2) copy the exact app-created folder ID from your working local backend/.env (bare ID, no extra URL/spaces), OR (3) verify Render uses the exact same OAuth Client ID + Refresh Token as localhost.';
+      'Communication with Google Drive succeeded, but this sync account cannot access GOOGLE_DRIVE_FOLDER_ID (HTTP 404). Ask permission (Editor access) for the Google Drive folder first, verify you are using the intended Google sync account, or (in OAuth drive.file mode) remove GOOGLE_DRIVE_FOLDER_ID on Render so it auto-finds the app-created "SSG Document Archive" folder.';
   } else if (
     code === 403 ||
     lower.includes('insufficientpermissions') ||
     lower.includes('accessnotconfigured') ||
     lower.includes('forbidden')
   ) {
-    hint =
-      'Google Drive API permission denied or API disabled. Enable "Google Drive API" in Google Cloud Console and grant Editor access on GOOGLE_DRIVE_FOLDER_ID.';
+    needsPermission = !lower.includes('accessnotconfigured');
+    communicationOk = !lower.includes('accessnotconfigured');
+    hint = lower.includes('accessnotconfigured')
+      ? 'Google Drive API is disabled in Google Cloud Console. Enable "Google Drive API" for this project first.'
+      : 'Communication with Google Drive succeeded, but permission was denied (HTTP 403). Ask permission (Editor access) for the Google Drive folder first for this sync account.';
   } else if (code === 'ENOENT' || lower.includes('enoent') || lower.includes('no such file')) {
     hint =
       'GOOGLE_DRIVE_KEY_FILE path does not exist on Render (gitignored local files are not deployed). Replace it with GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON or Option A (OAuth).';
@@ -388,6 +397,8 @@ function classifyDriveError(err) {
     code,
     reason: apiReason || err?.message || 'Unknown Google Drive error',
     hint,
+    needsPermission,
+    communicationOk,
   };
 }
 
@@ -493,6 +504,12 @@ function getDebugConfigSummary(env = process.env) {
 
 /**
  * Live non-destructive Google Drive connectivity probe for startup debugging.
+ * Distinguishes:
+ *   - 'connected'         : Communication OK + folder accessible & writable
+ *   - 'needs_permission'  : Communication with Google Drive API succeeded, but the
+ *                           authenticated account needs Editor permission on the folder first
+ *   - 'disabled'          : Credentials not configured in env
+ *   - 'error'             : Auth / network / API failure
  * Never logs or returns secret values.
  */
 async function diagnoseConnection() {
@@ -502,6 +519,8 @@ async function diagnoseConnection() {
     return {
       ok: false,
       status: 'disabled',
+      communication: 'not_attempted',
+      permissionRequired: false,
       mode: 'disabled',
       error: 'Google Drive Sync is disabled (missing credentials in Render environment)',
       hint: cfg.warnings[0] || `Set ${cfg.missingVars.join(', ')} in Render Environment Variables.`,
@@ -509,18 +528,70 @@ async function diagnoseConnection() {
     };
   }
 
+  let communication = 'unknown';
+  let authenticatedAccount = null;
+
   try {
     const drive = getDrive();
+
+    // Step 1: Verify API communication & identify which Google account is authenticated
+    if (drive?.about?.get) {
+      try {
+        const about = await drive.about.get({ fields: 'user(emailAddress,displayName)' });
+        communication = 'ok';
+        authenticatedAccount = about?.data?.user?.emailAddress || about?.data?.user?.displayName || null;
+      } catch (aboutErr) {
+        const aboutClassified = classifyDriveError(aboutErr);
+        // If even `about.get` fails with auth/client errors, stop and report auth error immediately
+        if (!aboutClassified.communicationOk) {
+          return {
+            ok: false,
+            status: 'error',
+            communication: 'failed',
+            permissionRequired: false,
+            mode,
+            code: aboutClassified.code,
+            error: aboutClassified.reason,
+            hint: aboutClassified.hint,
+          };
+        }
+        // `drive.file` scope may restrict `about.get` on some accounts — continue to folder check
+        communication = 'ok';
+      }
+    }
+
+    // Step 2: Check folder visibility & write capability on GOOGLE_DRIVE_FOLDER_ID
     const rootId = await getRootFolderId();
     const rootMeta = await drive.files.get({
       fileId: rootId,
-      fields: 'id, name, mimeType',
+      fields: 'id, name, mimeType, capabilities(canAddChildren,canEdit)',
       supportsAllDrives: true,
     });
+    communication = 'ok';
+
+    if (rootMeta?.data?.capabilities && rootMeta.data.capabilities.canAddChildren === false) {
+      const acctLabel = authenticatedAccount ? ` (${authenticatedAccount})` : '';
+      return {
+        ok: false,
+        status: 'needs_permission',
+        communication: 'ok',
+        permissionRequired: true,
+        authenticatedAccount,
+        mode,
+        code: 403,
+        rootFolderName: rootMeta?.data?.name || DEFAULT_FOLDER_NAME,
+        error: `Read-only access to folder "${rootMeta?.data?.name || DEFAULT_FOLDER_NAME}"`,
+        hint: `Communication with Google Drive succeeded${acctLabel}, but this account only has Viewer access. Ask permission (Editor access) for the Google Drive folder first before syncing.`,
+      };
+    }
+
     const docsSubfolderId = await getDocumentsSubfolderId();
     return {
       ok: true,
       status: 'connected',
+      communication: 'ok',
+      permissionRequired: false,
+      authenticatedAccount,
       mode,
       rootFolderName: rootMeta?.data?.name || DEFAULT_FOLDER_NAME,
       documentsSubfolderResolved: Boolean(docsSubfolderId),
@@ -529,9 +600,27 @@ async function diagnoseConnection() {
     };
   } catch (err) {
     const classified = classifyDriveError(err);
+    const commOk = communication === 'ok' || classified.communicationOk;
+    if (commOk && classified.needsPermission) {
+      const acctLabel = authenticatedAccount ? ` (${authenticatedAccount})` : '';
+      return {
+        ok: false,
+        status: 'needs_permission',
+        communication: 'ok',
+        permissionRequired: true,
+        authenticatedAccount,
+        mode,
+        code: classified.code,
+        error: classified.reason,
+        hint: `Communication with Google Drive succeeded${acctLabel}, but this account lacks access to the target folder — ask permission (Editor access) for the Google Drive folder first! (${classified.hint})`,
+      };
+    }
     return {
       ok: false,
       status: 'error',
+      communication: commOk ? 'ok' : 'failed',
+      permissionRequired: false,
+      authenticatedAccount,
       mode,
       code: classified.code,
       error: classified.reason,

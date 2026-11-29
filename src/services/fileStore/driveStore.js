@@ -30,9 +30,15 @@ const isSafeDriveUrl = (url) =>
 const DRIVE_FOLDER_ID_PATTERN = /^[A-Za-z0-9_-]{10,128}$/;
 const PLACEHOLDER_ENV_PATTERN = /^(your_|replace_|example_|changeme|<)/i;
 
+// Permanent shared SSG Documents folder in Google Drive (access controlled by Google Drive permissions).
+export const DEFAULT_DOCUMENTS_DRIVE_FOLDER_ID = '1FUix_SJkfDqXzufA6xzz8CsfKXg9EtD4';
+export const DEFAULT_DOCUMENTS_DRIVE_FOLDER_URL =
+  `https://drive.google.com/drive/folders/${DEFAULT_DOCUMENTS_DRIVE_FOLDER_ID}`;
+
 /**
  * Pure helper that normalizes a configured Google Drive folder ID or URL from
  * Vite env variables into a safe `{ id, name, url }` folder entry.
+ * Strips account-index prefixes like `/u/1/` so links work for any Google account.
  * Rejects placeholders and non-Google-Drive URLs.
  */
 export const resolveStaticDriveFolderEntry = (rawValue, defaultName = 'Documents') => {
@@ -43,8 +49,15 @@ export const resolveStaticDriveFolderEntry = (rawValue, defaultName = 'Documents
   if (/^https?:\/\//i.test(trimmed)) {
     if (!isSafeDriveUrl(trimmed)) return null;
     const match = trimmed.match(/\/folders\/([A-Za-z0-9_-]+)/i);
+    if (match?.[1]) {
+      return {
+        id: match[1],
+        name: defaultName,
+        url: `https://drive.google.com/drive/folders/${encodeURIComponent(match[1])}`,
+      };
+    }
     return {
-      id: match?.[1] || null,
+      id: null,
       name: defaultName,
       url: trimmed,
     };
@@ -80,6 +93,15 @@ const getConfiguredStaticFolder = (type = 'documents') => {
     const resolved = resolveStaticDriveFolderEntry(candidate, defaultName);
     if (resolved) return resolved;
   }
+
+  if (!isReceipts) {
+    return {
+      id: DEFAULT_DOCUMENTS_DRIVE_FOLDER_ID,
+      name: 'Documents',
+      url: DEFAULT_DOCUMENTS_DRIVE_FOLDER_URL,
+    };
+  }
+
   return null;
 };
 
@@ -214,7 +236,11 @@ export const driveStore = {
       headers: await authHeaders(),
     });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.data?.error || body.message || 'Drive sync failed');
+    if (!res.ok) {
+      throw new Error(
+        body.data?.userMessage || body.data?.error || body.message || 'Drive sync failed'
+      );
+    }
     return body.data;
   },
 };

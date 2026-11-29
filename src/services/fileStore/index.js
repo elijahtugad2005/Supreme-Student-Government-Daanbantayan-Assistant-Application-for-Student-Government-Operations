@@ -46,4 +46,8 @@ export const storageWarning =
 export { localStore, firebaseStore, mongoStore };
 
 // Synced Storage: Google Drive mirror of mongoStore uploads (not a primary store).
-export { driveStore, DRIVE_SYNC_STATUS } from './driveStore.js';
+export {
+  driveStore,
+  DRIVE_SYNC_STATUS,
+  DEFAULT_DOCUMENTS_DRIVE_FOLDER_URL,
+} from './driveStore.js';

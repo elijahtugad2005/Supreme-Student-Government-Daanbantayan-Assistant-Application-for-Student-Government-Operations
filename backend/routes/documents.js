@@ -126,13 +126,28 @@ async function syncToDrive(fileId, buffer, filename, mimeType, meta = {}) {
   } catch (err) {
     const classified = driveSync.classifyDriveError?.(err);
     console.warn(`[DriveSync] Failed for ${fileId}:`, err.message);
-    if (classified) {
+    if (classified?.needsPermission) {
+      console.warn(
+        `[DriveSync][DEBUG] Communication with Google Drive API succeeded, but NEEDS FOLDER PERMISSION (mode=${activeMode}${classified.code ? `, code=${classified.code}` : ''}) — Ask permission (Editor access) for the Google Drive folder first! | Reason: ${classified.reason}`
+      );
+    } else if (classified) {
       console.error(
         `[DriveSync][DEBUG] Mirror FAILED (mode=${activeMode}${classified.code ? `, code=${classified.code}` : ''}) | Reason: ${classified.reason} | Render Fix: ${classified.hint}`
       );
     }
     await setDriveState(fileId, { driveSyncStatus: 'failed', driveSyncError: err.message }).catch(() => { });
-    return { status: 'failed', error: err.message, ...(classified?.hint ? { hint: classified.hint } : {}) };
+    return {
+      status: 'failed',
+      error: err.message,
+      ...(classified?.needsPermission
+        ? {
+            needsPermission: true,
+            userMessage:
+              'Google Drive connected, but this sync account lacks permission on the Drive folder. Ask permission (Editor access) for the Google Drive folder first.',
+          }
+        : {}),
+      ...(classified?.hint ? { hint: classified.hint } : {}),
+    };
   }
 }
 

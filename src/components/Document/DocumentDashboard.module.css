@@ -1630,23 +1630,83 @@
   margin-bottom: 1rem;
 }
 
-.archiveDriveHint {
+.archiveDriveActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.archiveDriveHint,
+.archiveDriveLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #fde68a;
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.42);
+  background: rgba(212, 175, 55, 0.1);
+  text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.archiveDriveLink:hover {
+  background: rgba(212, 175, 55, 0.22);
+  border-color: #d4af37;
+  color: #fffbeb;
+}
+
+.archiveDriveLink:focus-visible {
+  outline: 2px solid #d4af37;
+  outline-offset: 2px;
+}
+
+.archiveDrivePermBadge {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
+  font-weight: 600;
   line-height: 1.35;
-  color: #cbd5e1;
-  padding: 0.3rem 0.65rem;
+  color: #fecaca;
+  padding: 0.32rem 0.75rem;
   border-radius: 999px;
-  border: 1px solid rgba(212, 175, 55, 0.3);
-  background: rgba(212, 175, 55, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+  text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 
-:global(.theme-light) .archiveDriveHint {
-  color: #334155;
+.archiveDrivePermBadge:hover {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: #f87171;
+}
+
+:global(.theme-light) .archiveDriveHint,
+:global(.theme-light) .archiveDriveLink {
+  color: #1e293b;
   border-color: #cbd5e1;
   background: #f8fafc;
+}
+
+:global(.theme-light) .archiveDriveLink:hover {
+  background: #e2e8f0;
+  border-color: #0f172a;
+  color: #0f172a;
+}
+
+:global(.theme-light) .archiveDrivePermBadge {
+  color: #991b1b;
+  border-color: #f87171;
+  background: #fef2f2;
+}
+
+:global(.theme-light) .archiveDrivePermBadge:hover {
+  background: #fee2e2;
 }
 
 /* ── Per-Document Drive Action Button ── */
@@ -1685,6 +1745,12 @@
   color: #86efac;
 }
 
+.driveActionBtnFailed {
+  border-color: rgba(248, 113, 113, 0.6);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+}
+
 :global(.theme-light) .driveActionBtn {
   background: #ffffff;
   color: #1e293b;
@@ -1705,6 +1771,12 @@
   background: #f0fdf4;
   color: #166534;
   border-color: #16a34a;
+}
+
+:global(.theme-light) .driveActionBtnFailed {
+  background: #fef2f2;
+  color: #991b1b;
+  border-color: #dc2626;
 }
 
 @media (max-width: 640px) {

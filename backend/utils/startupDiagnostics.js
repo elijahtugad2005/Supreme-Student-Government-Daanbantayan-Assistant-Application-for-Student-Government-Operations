@@ -348,11 +348,25 @@ async function runStartupDiagnostics({
   let driveProbe = null;
   if (driveSync && typeof driveSync.diagnoseConnection === 'function') {
     driveProbe = await driveSync.diagnoseConnection();
+    const acctPart = driveProbe.authenticatedAccount
+      ? `, account=${driveProbe.authenticatedAccount}`
+      : '';
     if (driveProbe.ok) {
       logger.log(
-        `[DeployCheck] Live Google Drive Sync probe: CONNECTED (mode=${driveProbe.mode}, rootFolder="${driveProbe.rootFolderName}", documentsSubfolder=${driveProbe.documentsSubfolderResolved ? 'OK' : 'UNRESOLVED'})`
+        `[DeployCheck] Live Google Drive Sync probe: CONNECTED (mode=${driveProbe.mode}${acctPart}, rootFolder="${driveProbe.rootFolderName}", documentsSubfolder=${driveProbe.documentsSubfolderResolved ? 'OK' : 'UNRESOLVED'})`
       );
       onDriveStatus?.('connected');
+    } else if (driveProbe.status === 'needs_permission') {
+      logger.warn(
+        `[DeployCheck] Live Google Drive Sync probe: COMMUNICATION OK — NEEDS FOLDER PERMISSION (mode=${driveProbe.mode}${acctPart}${driveProbe.code ? `, code=${driveProbe.code}` : ''}) — ${driveProbe.error}`
+      );
+      logger.warn(
+        `[DeployCheck] Action Required: Ask permission (Editor access) for the Google Drive folder first before syncing${driveProbe.authenticatedAccount ? ` (sync account: ${driveProbe.authenticatedAccount})` : ''}.`
+      );
+      if (driveProbe.hint) {
+        logger.warn(`[DeployCheck] Google Drive Fix Hint: ${driveProbe.hint}`);
+      }
+      onDriveStatus?.('needs_permission');
     } else if (driveProbe.status === 'disabled') {
       logger.warn(
         `[DeployCheck] Live Google Drive Sync probe: DISABLED — ${driveProbe.hint}`
@@ -360,7 +374,7 @@ async function runStartupDiagnostics({
       onDriveStatus?.('disabled');
     } else {
       logger.error(
-        `[DeployCheck] Live Google Drive Sync probe: FAILED (mode=${driveProbe.mode}${driveProbe.code ? `, code=${driveProbe.code}` : ''}) — ${driveProbe.error}`
+        `[DeployCheck] Live Google Drive Sync probe: FAILED (mode=${driveProbe.mode}${acctPart}${driveProbe.code ? `, code=${driveProbe.code}` : ''}) — ${driveProbe.error}`
       );
       if (driveProbe.hint) {
         logger.error(`[DeployCheck] Google Drive Fix Hint: ${driveProbe.hint}`);

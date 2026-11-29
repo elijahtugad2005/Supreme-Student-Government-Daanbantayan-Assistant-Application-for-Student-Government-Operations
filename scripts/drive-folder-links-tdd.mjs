@@ -495,12 +495,22 @@ check(
     fromId?.url === 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345',
   JSON.stringify(fromId)
 );
-const fromUrl = resolveStaticDriveFolderEntry('https://drive.google.com/drive/folders/1XyZ9876543210_abc?usp=sharing', 'Documents');
+const fromUrl = resolveStaticDriveFolderEntry(
+  'https://drive.google.com/drive/u/1/folders/1XyZ9876543210_abc?usp=sharing',
+  'Documents'
+);
 check(
-  'resolveStaticDriveFolderEntry() accepts full Google Drive folder URL and extracts ID',
+  'resolveStaticDriveFolderEntry() accepts full Google Drive folder URL, strips /u/1/, and extracts ID',
   fromUrl?.id === '1XyZ9876543210_abc' &&
-    fromUrl?.url === 'https://drive.google.com/drive/folders/1XyZ9876543210_abc?usp=sharing',
+    fromUrl?.url === 'https://drive.google.com/drive/folders/1XyZ9876543210_abc',
   JSON.stringify(fromUrl)
+);
+const defaultFolder = driveStore.getConfiguredFolder('documents');
+check(
+  'driveStore.getConfiguredFolder("documents") always falls back to permanent SSG Drive Documents folder',
+  defaultFolder?.id === '1FUix_SJkfDqXzufA6xzz8CsfKXg9EtD4' &&
+    defaultFolder?.url === 'https://drive.google.com/drive/folders/1FUix_SJkfDqXzufA6xzz8CsfKXg9EtD4',
+  JSON.stringify(defaultFolder)
 );
 check(
   'resolveStaticDriveFolderEntry() rejects placeholders and non-Drive URLs',
@@ -891,12 +901,14 @@ check(
   'FundGovernance missing openReceiptProof or Drive Receipts folder link'
 );
 check(
-  'DocumentDashboard.jsx fetches officer Documents Drive folder via driveStore.getFolders, falls back to permanent env folder, and exposes per-doc Drive button',
+  'DocumentDashboard.jsx exposes permanent Drive Documents folder link in header & archive bar, plus Ask Permission UI on sync failure',
   /driveStore\s*\.\s*getFolders/.test(docUiSrc) &&
     /driveStore\s*\.\s*getConfiguredFolder\s*\(\s*['"]documents['"]\s*\)/.test(docUiSrc) &&
     docUiSrc.includes('Documents Folder (Drive)') &&
+    docUiSrc.includes('Open Google Drive Documents Folder') &&
+    docUiSrc.includes('Ask Permission to access Google Drive') &&
     docUiSrc.includes('handleOpenInDrive'),
-  'DocumentDashboard missing Drive Documents folder link, permanent env fallback, or per-doc Drive button'
+  'DocumentDashboard missing permanent Drive Documents folder link or Ask Permission UI'
 );
 
 console.log('\n=== Results Summary ===');

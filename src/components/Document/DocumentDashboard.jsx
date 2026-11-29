@@ -33,7 +33,10 @@ import {
 import auditService from '../../services/auditService';
 import { S, T, statusPill, statusBanner } from '../../utils/themeStyles';
 import { fileStore, isMongoMode, storageWarning } from '../../services/fileStore';
-import { driveStore } from '../../services/fileStore/driveStore';
+import {
+  driveStore,
+  DEFAULT_DOCUMENTS_DRIVE_FOLDER_URL,
+} from '../../services/fileStore/driveStore';
 import AiStatusBadge from './AiStatusBadge.jsx';
 import DocumentAnalysis from './DocumentAnalysis.jsx';
 import DocumentDetailModal from './DocumentDetailModal.jsx';
@@ -105,6 +108,11 @@ function DocumentDashboard() {
   const [driveStatusById, setDriveStatusById] = useState({});
   const [documentsDriveFolder, setDocumentsDriveFolder] = useState(() =>
     driveStore.getConfiguredFolder('documents')
+  );
+  const activeDocumentsDriveUrl =
+    documentsDriveFolder?.url || DEFAULT_DOCUMENTS_DRIVE_FOLDER_URL;
+  const hasAnyDriveSyncFailure = Object.values(driveStatusById).some(
+    (entry) => entry?.state === 'failed'
   );
   const bannerTimerRef = useRef(null);
 
@@ -269,22 +277,30 @@ function DocumentDashboard() {
           setDriveStatusById((prev) => ({ ...prev, [doc.id]: { state: 'failed' } }));
           say(
             'error',
-            'Google Drive sync is currently unavailable for this document. Use Download to access the file directly.',
-            { title: 'Google Drive sync unavailable' }
+            `Could not sync “${docLabel}” to Google Drive. Ask Permission to access Google Drive first, or use Download to access the file directly.`,
+            {
+              title: 'Ask Permission to access Google Drive',
+              actionLabel: 'Ask Permission / Open Drive Folder',
+              actionHref: activeDocumentsDriveUrl,
+            }
           );
         }
       } catch (err) {
         setDriveStatusById((prev) => ({ ...prev, [doc.id]: { state: 'failed' } }));
         say(
           'error',
-          `${err?.message || 'Could not sync this document to Google Drive.'} Use Download to access the file directly or retry.`,
-          { title: 'Google Drive sync failed' }
+          `${err?.message || `Could not sync “${docLabel}” to Google Drive.`} Ask Permission to access Google Drive first, or use Download to access the file directly.`,
+          {
+            title: 'Ask Permission to access Google Drive',
+            actionLabel: 'Ask Permission / Open Drive Folder',
+            actionHref: activeDocumentsDriveUrl,
+          }
         );
       } finally {
         setOpeningDriveDocId(null);
       }
     },
-    [say]
+    [say, activeDocumentsDriveUrl]
   );
 
   // Clear autoAnalyseId when document is updated in Firestore or is no longer processing
@@ -961,12 +977,31 @@ function DocumentDashboard() {
           <h2 className={stylesModule.cardSectionTitle} style={{ ...styles.sectionTitle, marginBottom: 0 }}>
             <HiFolderOpen /> Archive ({visible.length} of {documents.length})
           </h2>
-          {isMongoMode && (
-            <span className={stylesModule.archiveDriveHint}>
+          <div className={stylesModule.archiveDriveActions}>
+            <a
+              href={activeDocumentsDriveUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={stylesModule.archiveDriveLink}
+              title="Open the shared Google Drive Documents folder directly (Google Drive handles access requests)"
+            >
               <HiCloudUpload aria-hidden="true" />
-              <span>Clicking Drive opens the mirrored copy or syncs it to Google Drive automatically.</span>
-            </span>
-          )}
+              <span>Open Google Drive Documents Folder</span>
+              <HiExternalLink aria-hidden="true" />
+            </a>
+            {hasAnyDriveSyncFailure && (
+              <a
+                href={activeDocumentsDriveUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={stylesModule.archiveDrivePermBadge}
+                title="Drive sync did not complete — open Google Drive to request folder access"
+              >
+                <HiExclamationCircle aria-hidden="true" />
+                <span>Ask Permission to access Google Drive</span>
+              </a>
+            )}
+          </div>
         </div>
 
         <div style={styles.filterRow}>
@@ -1293,6 +1328,7 @@ function DocumentDashboard() {
                     const isChecking = openingDriveDocId === document.id && driveMeta?.state === 'checking';
                     const isSyncing = openingDriveDocId === document.id && driveMeta?.state === 'syncing';
                     const isSynced = driveMeta?.state === 'synced';
+                    const isFailed = driveMeta?.state === 'failed';
                     const isBusy = openingDriveDocId === document.id;
                     return (
                       <button
@@ -1305,7 +1341,9 @@ function DocumentDashboard() {
                               ? 'Checking Google Drive mirror…'
                               : isSynced
                                 ? 'Open synced copy in Google Drive'
-                                : 'Open in Google Drive (auto-syncs to Drive if not mirrored yet)'
+                                : isFailed
+                                  ? 'Sync failed — Ask Permission to access Google Drive first, or click to retry'
+                                  : 'Open in Google Drive (auto-syncs to Drive if not mirrored yet)'
                         }
                         onClick={() => handleOpenInDrive(document)}
                         className={`${stylesModule.driveActionBtn} ${
@@ -1313,13 +1351,17 @@ function DocumentDashboard() {
                             ? stylesModule.driveActionBtnBusy
                             : isSynced
                               ? stylesModule.driveActionBtnSynced
-                              : ''
+                              : isFailed
+                                ? stylesModule.driveActionBtnFailed
+                                : ''
                         }`}
                       >
                         {isBusy ? (
                           <span className={stylesModule.spinningCircle} aria-hidden="true" />
                         ) : isSynced ? (
                           <HiCheckCircle aria-hidden="true" />
+                        ) : isFailed ? (
+                          <HiExclamationCircle aria-hidden="true" />
                         ) : (
                           <HiExternalLink aria-hidden="true" />
                         )}
@@ -1330,7 +1372,9 @@ function DocumentDashboard() {
                               ? 'Checking…'
                               : isSynced
                                 ? 'In Drive'
-                                : 'Drive'}
+                                : isFailed
+                                  ? 'Ask Permission'
+                                  : 'Drive'}
                         </span>
                       </button>
                     );

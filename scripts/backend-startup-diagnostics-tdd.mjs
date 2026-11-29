@@ -258,9 +258,50 @@ const classifiedNotFound = driveSync.classifyDriveError({
   message: 'File not found: 1AbC',
 });
 check(
-  'classifyDriveError() maps 404 to drive.file scope & GOOGLE_DRIVE_FOLDER_ID fix hint',
-  /GOOGLE_DRIVE_FOLDER_ID/i.test(classifiedNotFound.hint) && /drive\.file/i.test(classifiedNotFound.hint),
+  'classifyDriveError() maps 404 to needsPermission=true, communicationOk=true, and ask-permission hint',
+  classifiedNotFound.needsPermission === true &&
+    classifiedNotFound.communicationOk === true &&
+    /ask permission/i.test(classifiedNotFound.hint) &&
+    /GOOGLE_DRIVE_FOLDER_ID/i.test(classifiedNotFound.hint),
   JSON.stringify(classifiedNotFound)
+);
+
+// 4e. Live Drive probe COMMUNICATION OK — NEEDS FOLDER PERMISSION state
+let permDriveStatus = null;
+const permProbeLogs = [];
+const permProbeRes = await runStartupDiagnostics({
+  env: FAKE_SECRETS,
+  firebaseInitialized: true,
+  driveSync: {
+    diagnoseConnection: async () => ({
+      ok: false,
+      status: 'needs_permission',
+      communication: 'ok',
+      permissionRequired: true,
+      authenticatedAccount: 'other-account@gmail.com',
+      mode: 'oauth',
+      code: 404,
+      error: 'notFound',
+      hint: 'Ask permission (Editor access) for the Google Drive folder first!',
+    }),
+  },
+  logger: {
+    log: (m) => permProbeLogs.push(String(m)),
+    warn: (m) => permProbeLogs.push(String(m)),
+    error: (m) => permProbeLogs.push(String(m)),
+  },
+  onDriveStatus: (s) => {
+    permDriveStatus = s;
+  },
+});
+check(
+  'Live Drive probe logs COMMUNICATION OK — NEEDS FOLDER PERMISSION and asks permission first',
+  permProbeRes.driveProbe?.status === 'needs_permission' &&
+    permDriveStatus === 'needs_permission' &&
+    permProbeLogs.some((l) => l.includes('COMMUNICATION OK — NEEDS FOLDER PERMISSION')) &&
+    permProbeLogs.some((l) => /Ask permission.*Google Drive folder first/i.test(l)) &&
+    permProbeLogs.some((l) => l.includes('other-account@gmail.com')),
+  JSON.stringify({ permDriveStatus, permProbeLogs })
 );
 
 check(
