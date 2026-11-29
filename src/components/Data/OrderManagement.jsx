@@ -35,6 +35,8 @@ import {
   executeOrderStatusUpdate,
   normalizeOrderStatusUpper,
   computeOrderStatistics,
+  extractOrderProductOptions,
+  filterOrdersList,
 } from './orderStatusTransition.js';
 import { useAuth } from '../AuthContext/AuthContext.jsx';
 import financeService from '../../services/financeService.js';
@@ -112,6 +114,7 @@ function OrderManagement() {
   // Filter states
   const [statusFilter, setStatusFilter] = useState('All');
   const [paymentFilter, setPaymentFilter] = useState('All');
+  const [productFilter, setProductFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   
   // Pagination
@@ -621,47 +624,24 @@ function OrderManagement() {
   // ========================================
   // FILTER ORDERS (MEMOIZED)
   // ========================================
-  const filteredOrders = useMemo(() => {
-    let result = orders;
+  const productOptions = useMemo(() => extractOrderProductOptions(orders), [orders]);
 
-    // Filter by status
-    if (statusFilter !== 'All') {
-      result = result.filter(order => {
-        const rawStatus = normalizeOrderStatusUpper(order.orderStatus);
-        const isClaimed = order.claimed === true || rawStatus === 'CLAIMED' || rawStatus === 'COMPLETED';
-        const isOnlinePaid = !isClaimed && (rawStatus === 'ONLINE PAID' || rawStatus === 'PAID');
-        const isReturned = rawStatus === 'RETURNED';
-        const isCancelled = rawStatus === 'CANCELLED';
-        const isPending = !isClaimed && !isOnlinePaid && !isReturned && !isCancelled;
-
-        if (statusFilter === 'Claimed') return isClaimed;
-        if (statusFilter === 'Completed') return rawStatus === 'COMPLETED' || isClaimed;
-        if (statusFilter === 'Online Paid' || statusFilter === 'Paid') return isOnlinePaid;
-        if (statusFilter === 'Pending') return isPending;
-        if (statusFilter === 'Returned') return isReturned;
-        if (statusFilter === 'Cancelled') return isCancelled;
-        if (statusFilter === 'Unclaimed') return !isClaimed && !isCancelled && !isReturned;
-        return String(order.orderStatus ?? '') === statusFilter;
-      });
+  useEffect(() => {
+    if (productFilter !== 'All' && !productOptions.some((opt) => opt.key === productFilter)) {
+      setProductFilter('All');
     }
+  }, [productFilter, productOptions]);
 
-    // Filter by payment method
-    if (paymentFilter !== 'All') {
-      result = result.filter(order => order.paymentInfo?.paymentMethod === paymentFilter);
-    }
-
-    // Search by order ID or customer name
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      result = result.filter(order =>
-        String(order.orderId ?? '').toLowerCase().includes(q) ||
-        String(order.customerInfo?.fullName ?? '').toLowerCase().includes(q) ||
-        String(order.customerInfo?.email ?? '').toLowerCase().includes(q)
-      );
-    }
-
-    return result;
-  }, [statusFilter, paymentFilter, searchQuery, orders]);
+  const filteredOrders = useMemo(
+    () =>
+      filterOrdersList(orders, {
+        statusFilter,
+        paymentFilter,
+        productFilter,
+        searchQuery,
+      }),
+    [statusFilter, paymentFilter, productFilter, searchQuery, orders]
+  );
 
   // ========================================
   // STATISTICS CALCULATION
@@ -1017,7 +997,7 @@ function OrderManagement() {
           <input
             type="text"
             className={styles.mobileSearchInput}
-            placeholder="Search orders, names…"
+            placeholder="Search orders, students, products…"
             value={searchQuery}
             onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
           />
@@ -1053,6 +1033,29 @@ function OrderManagement() {
             </button>
           ))}
         </div>
+
+        {/* Product Filter Chips */}
+        {productOptions.length > 0 && (
+          <div className={styles.mobileFilterChips} aria-label="Filter by product">
+            <button
+              type="button"
+              className={`${styles.mobileFilterChip} ${productFilter === 'All' ? styles.mobileFilterChipActive : ''}`}
+              onClick={() => { setProductFilter('All'); setPage(1); }}
+            >
+              All Products ({orders.length})
+            </button>
+            {productOptions.map((prod) => (
+              <button
+                key={prod.key}
+                type="button"
+                className={`${styles.mobileFilterChip} ${productFilter === prod.key ? styles.mobileFilterChipActive : ''}`}
+                onClick={() => { setProductFilter(prod.key); setPage(1); }}
+              >
+                {prod.label} ({prod.count})
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Select Mode Banner */}
         {selectMode && selectedOrders.length > 0 && (
@@ -1603,7 +1606,7 @@ function OrderManagement() {
             <input
               type="text"
               className={styles.searchInput}
-              placeholder="Search by Order ID, Student Name, or Email..."
+              placeholder="Search by Order ID, Student, Product, Size, or Ref #..."
               value={searchQuery}
               onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
             />
@@ -1618,6 +1621,20 @@ function OrderManagement() {
               </button>
             )}
           </div>
+
+          <select
+            value={productFilter}
+            onChange={(e) => { setProductFilter(e.target.value); setPage(1); }}
+            className={styles.filterSelect}
+            aria-label="Filter by product"
+          >
+            <option value="All">All Products ({orders.length})</option>
+            {productOptions.map((prod) => (
+              <option key={prod.key} value={prod.key}>
+                {prod.label} ({prod.count})
+              </option>
+            ))}
+          </select>
 
           <select
             value={statusFilter}

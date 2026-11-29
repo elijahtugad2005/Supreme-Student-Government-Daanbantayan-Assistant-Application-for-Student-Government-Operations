@@ -31,7 +31,7 @@ import {
   splitCollectionAcrossBeneficiaries,
 } from '../services/deathAidService';
 import { S, T, banner as bannerStyle, statusPill } from '../utils/themeStyles';
-import { BeneficiariesView, BeneficiaryPicker } from './DeathAidBeneficiaries.jsx';
+import { BeneficiariesView, BeneficiaryPicker, FundReleaseView } from './DeathAidBeneficiaries.jsx';
 import {
   HiClipboardCheck,
   HiExclamation,
@@ -61,6 +61,7 @@ const OFFICER_TABS = [
   { id: 'beneficiaries', label: 'Beneficiaries & Memos' },
   { id: 'pending', label: 'Pending Verification' },
   { id: 'confirmed', label: 'Confirmed' },
+  { id: 'release', label: 'Fund Release' },
   { id: 'discrepancies', label: 'Discrepancies' },
   { id: 'denied', label: 'Denied / Voided' },
   { id: 'outstanding', label: 'Outstanding' },
@@ -212,6 +213,7 @@ function DeathAid() {
           isManager={isManager}
         />
       )}
+      {isManager && tab === 'release' && <FundReleaseView actor={actor} say={say} />}
       {isManager && <>{tab === 'discrepancies' && <DiscrepancyView say={say} actor={actor} isManager={isManager} />}</>}
       {isManager && tab === 'denied' && (
         <StatusListView
@@ -2493,14 +2495,22 @@ function AuditView({ say }) {
                 <th style={styles.tableHeader}>Who</th>
                 <th style={styles.tableHeader}>When</th>
                 <th style={styles.tableHeader}>Collected</th>
-                <th style={styles.tableHeader}>Received</th>
+                <th style={styles.tableHeader}>Received / Distributed</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((a) => (
                 <tr key={a.id} style={styles.tableRow}>
                   <td style={styles.tableCell}>{a.collectionId}</td>
-                  <td style={styles.tableCell}>{String(a.action).replace(/_/g, ' ')}</td>
+                  <td style={styles.tableCell}>
+                    <div>{String(a.action).replace(/_/g, ' ')}</div>
+                    {a.action === 'beneficiary_aid_released' && a.recipientName && (
+                      <div style={styles.muted}>
+                        To: <strong>{a.recipientName}</strong>
+                        {a.releaseReferenceNo ? ` · Ref: ${a.releaseReferenceNo}` : ''}
+                      </div>
+                    )}
+                  </td>
                   <td style={styles.tableCell}>
                     {a.actorName} <span style={styles.muted}>({a.actorRole})</span>
                   </td>
@@ -2509,7 +2519,11 @@ function AuditView({ say }) {
                     {a.collectedAmount === undefined ? '—' : peso(a.collectedAmount)}
                   </td>
                   <td style={styles.tableCell}>
-                    {a.amountReceived === undefined ? '—' : peso(a.amountReceived)}
+                    {a.action === 'beneficiary_aid_released' && a.releasedAmount !== undefined
+                      ? `Released ${peso(a.releasedAmount)}`
+                      : a.amountReceived === undefined
+                        ? '—'
+                        : peso(a.amountReceived)}
                   </td>
                 </tr>
               ))}

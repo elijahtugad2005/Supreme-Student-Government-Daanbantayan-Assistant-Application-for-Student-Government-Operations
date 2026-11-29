@@ -87,7 +87,10 @@ check(
 check('only Death Aid managers write', /allow create, update: if canManageDeathAid\(\)/.test(block));
 check('write requires student, affected person and memo', ['studentName', 'affectedPersonName', 'memoPhotoDataUrl'].every((f) => block.includes(f)));
 check('status limited to open/closed/released with photo evidence required on release', /status in \['open', 'closed', 'released'\]/.test(block) && block.includes('releasePhotoDataUrl'));
-check('only admin deletes', /allow delete: if isAdmin\(\);/.test(block));
+check(
+  'admin deletes any case and Death Aid managers may delete unreleased mis-input cases',
+  /allow delete: if isAdmin\(\)\s*\|\|\s*\(canManageDeathAid\(\) && resource\.data\.status != 'released'\);/.test(block)
+);
 
 console.log('\n' + results.join('\n'));
 console.log(failed === 0 ? '\nBeneficiary case behaviour is correct.' : `\n${failed} CHECKS FAILED`);

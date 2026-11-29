@@ -1,6 +1,6 @@
 // --- CORE IMPORTS ---
 import React from 'react';
-import { Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 
 // --- CONTEXT IMPORTS ---
 import { AuthProvider, useAuth } from './components/AuthContext/AuthContext.jsx'; // Make sure this path is correct
@@ -33,6 +33,7 @@ import AccessDenied from './components/AccessDenied/AccessDenied.jsx';
 import UserManagement from './components/UserManagement/UserManagement.jsx';
 import AuditTrail from './components/AuditTrail/AuditTrail.jsx';
 import CampusMap from './components/CampusMap/CampusMap.jsx';
+import { FEATURE_FLAGS } from './utils/featureFlags.js';
 // --- STYLES ---
 import './styles/themes.css';
 
@@ -102,7 +103,7 @@ const IgpRoleWorkspace = () => {
       </h1>
       <IgpProjectManager
         roleMode={roleMode}
-        onNavigateToMap={(buildingId) => navigate('/campus-map', { state: { selectedBuildingId: buildingId } })}
+        onNavigateToMap={FEATURE_FLAGS.CAMPUS_MAP_ENABLED ? (buildingId) => navigate('/campus-map', { state: { selectedBuildingId: buildingId } }) : null}
       />
     </div>
   );
@@ -431,11 +432,15 @@ function App() {
                 </ProtectedRoute>
               } />
 
-              {/* 9. CAMPUS INTERACTIVE 2D EAGLE-EYE MAP */}
+              {/* 9. CAMPUS INTERACTIVE 2D EAGLE-EYE MAP (Standby while CAMPUS_MAP_ENABLED is false) */}
               <Route path="/campus-map" element={
-                <DashboardLayout>
-                  <CampusMap />
-                </DashboardLayout>
+                FEATURE_FLAGS.CAMPUS_MAP_ENABLED ? (
+                  <DashboardLayout>
+                    <CampusMap />
+                  </DashboardLayout>
+                ) : (
+                  <Navigate to="/" replace />
+                )
               } />
 
               {/* 4. CATCH ALL */}

@@ -17,6 +17,7 @@
 
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -36,20 +37,28 @@ import {
   canManageDeathAid,
 } from '../utils/permissions.js';
 import {
+  RELEASE_METHODS,
+  RELEASE_METHOD_LABELS,
   buildPlaceholderCollectionInput,
   buildBeneficiaryRelease,
+  canDeleteBeneficiaryCase,
   computeBeneficiaryCollectionSummary,
   computeCollectionTotals,
   computeFromCollectedAmount,
+  computeFundReleaseDashboardMetrics,
   splitCollectionAcrossBeneficiaries,
 } from '../utils/deathAidHelpers.js';
 import { ensurePlaceholderSection } from './rosterService.js';
 
 export {
+  RELEASE_METHODS,
+  RELEASE_METHOD_LABELS,
   buildPlaceholderCollectionInput,
   buildBeneficiaryRelease,
+  canDeleteBeneficiaryCase,
   computeBeneficiaryCollectionSummary,
   computeFromCollectedAmount,
+  computeFundReleaseDashboardMetrics,
   splitCollectionAcrossBeneficiaries,
 };
 
@@ -286,6 +295,48 @@ export const setBeneficiaryStatus = async (beneficiary, status, officer) => {
 };
 
 /**
+ * Safely delete a mis-input or duplicate Death Aid / TechnoCare beneficiary case.
+ * Blocks deletion if funds have already been released or if active collections exist.
+ */
+export const deleteBeneficiaryCase = async ({ beneficiary, reason = '', officer }) => {
+  if (!canManageDeathAid(officer)) {
+    throw new Error('Only authorized TechnoCares / Death Aid officers can delete a beneficiary case.');
+  }
+  if (!beneficiary?.beneficiaryId) {
+    throw new Error('Choose a valid beneficiary case to delete.');
+  }
+
+  const linkedSnap = await getDocs(
+    query(
+      collection(db, COLLECTION_COLLECTION),
+      where('beneficiaryCaseId', '==', beneficiary.beneficiaryId),
+      limit(50)
+    )
+  );
+  const linkedCollections = linkedSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const checkRes = canDeleteBeneficiaryCase(beneficiary, linkedCollections);
+  if (!checkRes.allowed) {
+    throw new Error(checkRes.reason);
+  }
+
+  await deleteDoc(doc(db, BENEFICIARY_COLLECTION, beneficiary.beneficiaryId));
+
+  await appendAudit({
+    collectionId: beneficiary.beneficiaryId,
+    action: 'beneficiary_deleted',
+    actor: officer,
+    extra: {
+      aidType: beneficiary.aidType || null,
+      studentName: beneficiary.studentName || '',
+      affectedPersonName: beneficiary.affectedPersonName || '',
+      reason: String(reason || '').trim() || 'Mis-input / erroneous beneficiary entry',
+    },
+  });
+
+  return { deleted: true, beneficiaryId: beneficiary.beneficiaryId };
+};
+
+/**
  * Release collected Death Aid / TechnoCare funds to a specific beneficiary.
  * Strictly requires handover photo evidence (enforced both here and in firestore.rules).
  */
@@ -293,6 +344,10 @@ export const releaseBeneficiaryAid = async ({
   beneficiary,
   recipientName,
   recipientRelationship = '',
+  recipientContactOrId = '',
+  releaseMethod = RELEASE_METHODS.CASH,
+  releaseReferenceNo = '',
+  releaseDate = '',
   releasedAmount,
   releasePhotoDataUrl,
   releasePhotoDriveLink = '',
@@ -309,6 +364,10 @@ export const releaseBeneficiaryAid = async ({
     {
       recipientName,
       recipientRelationship,
+      recipientContactOrId,
+      releaseMethod,
+      releaseReferenceNo,
+      releaseDate,
       releasedAmount,
       releasePhotoDataUrl,
       releasePhotoDriveLink,
@@ -338,6 +397,10 @@ export const releaseBeneficiaryAid = async ({
       affectedPersonName: beneficiary.affectedPersonName,
       recipientName: releasePayload.recipientName,
       recipientRelationship: releasePayload.recipientRelationship,
+      recipientContactOrId: releasePayload.recipientContactOrId,
+      releaseMethod: releasePayload.releaseMethod,
+      releaseReferenceNo: releasePayload.releaseReferenceNo,
+      releaseDate: releasePayload.releaseDate,
       releasedAmount: releasePayload.releasedAmount,
       releasedCollectionCount: releasePayload.releasedCollectionCount,
       hasPhotoEvidence: true,

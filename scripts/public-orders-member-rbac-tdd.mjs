@@ -272,7 +272,7 @@ if (existsSync(orderServicePath)) {
     assert.equal(res.productInfo.pricePerUnit, 200);
     assert.equal(res.productInfo.totalPrice, 600);
     assert.equal(res.paymentInfo.verificationStatus, 'pending_verification');
-    assert.match(res.orderId, /^ORD-DB-\d{4,}$/);
+    assert.match(res.orderId, /^SSGDB-\d{3,}$/);
     assert.ok(res.trackingCode && res.trackingCode.length >= 6);
   });
 

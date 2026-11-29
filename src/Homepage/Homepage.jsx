@@ -11,6 +11,7 @@ import useCurrentTerm from '../hooks/useCurrentTerm';
 import { SSG_ID, FALLBACK_TERM, getSections } from '../components/orgUtils';
 import CalendarWidget from '../components/CalendarWidget/CalendarWidget';
 import { getProductPriceRange } from '../utils/productPricing.js';
+import { FEATURE_FLAGS } from '../utils/featureFlags.js';
 import {
   HiCurrencyDollar,
   HiFolder,
@@ -689,8 +690,10 @@ function Homepage({ toggleSidebar, sidebarOpen }) {
                     // 8. Order Placement (student/member requisition)
                     items.push({ icon: <HiShoppingCart />, label: 'Order Placement', action: () => navigate('/order') });
 
-                    // 9. Interactive Campus Sky Map (open to all students and members)
-                    items.push({ icon: <HiLocationMarker />, label: 'Campus Map', action: () => navigate('/campus-map') });
+                    // 9. Interactive Campus Sky Map (hidden while on standby)
+                    if (FEATURE_FLAGS.CAMPUS_MAP_ENABLED) {
+                      items.push({ icon: <HiLocationMarker />, label: 'Campus Map', action: () => navigate('/campus-map') });
+                    }
 
                     // 10. Event Calendar
                     items.push({ icon: <HiCalendar />, label: 'Event Calendar', action: () => scrollToSection(calendarRef) });

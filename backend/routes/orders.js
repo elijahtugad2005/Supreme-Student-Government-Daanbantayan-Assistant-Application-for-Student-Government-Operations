@@ -54,7 +54,7 @@ router.post('/', createOrderLimiter, async (req, res) => {
 });
 
 /**
- * GET /api/orders/track?orderId=ORD-DB-0001&verifier=<schoolID|email|trackingCode>
+ * GET /api/orders/track?orderId=SSGDB-001&verifier=<schoolID|email|trackingCode>
  * Returns masked, privacy-safe status & item details only when both orderId and verifier match.
  */
 router.get('/track', trackOrderLimiter, trackOrderIdLimiter, async (req, res) => {

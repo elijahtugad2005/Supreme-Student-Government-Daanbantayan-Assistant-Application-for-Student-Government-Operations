@@ -563,7 +563,8 @@ service cloud.firestore {
             && request.resource.data.releasedByUid == request.auth.uid
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin()
+        || (canManageDeathAid() && resource.data.status != 'released');
     }
 
     match /deathAidCollections/{collectionId} {

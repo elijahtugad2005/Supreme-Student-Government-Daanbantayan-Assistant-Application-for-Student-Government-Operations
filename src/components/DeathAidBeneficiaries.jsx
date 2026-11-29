@@ -6,8 +6,13 @@ import {
   AID_TYPES,
   AID_TYPE_LABELS,
   BENEFICIARY_STATUS,
+  RELEASE_METHODS,
+  RELEASE_METHOD_LABELS,
+  canDeleteBeneficiaryCase,
   computeBeneficiaryCollectionSummary,
+  computeFundReleaseDashboardMetrics,
   createBeneficiaryCase,
+  deleteBeneficiaryCase,
   listBeneficiaryCases,
   listCollections,
   releaseBeneficiaryAid,
@@ -48,6 +53,11 @@ const s = {
   select: { ...S.select, padding: '0.5rem', borderRadius: '0.4rem', fontSize: '0.85rem' },
   btn: S.primaryButton,
   btn2: S.secondaryButton,
+  btnDanger: {
+    ...S.secondaryButton,
+    borderColor: T.error,
+    color: T.error,
+  },
   muted: { color: T.textMuted, fontSize: '0.78rem' },
   caseCard: {
     display: 'flex',
@@ -248,7 +258,13 @@ function CaseSummary({ item, summary = null, onView, children }) {
                 {item.recipientRelationship ? ` (${item.recipientRelationship})` : ''}
               </div>
               <div style={s.muted}>
-                Released by {item.releasedByName || 'Officer'} · {formatDate(item.releasedAt)}
+                {RELEASE_METHOD_LABELS[item.releaseMethod] || RELEASE_METHOD_LABELS.cash}
+                {item.releaseReferenceNo ? ` · Ref: ${item.releaseReferenceNo}` : ''}
+                {item.recipientContactOrId ? ` · ID/Contact: ${item.recipientContactOrId}` : ''}
+              </div>
+              <div style={s.muted}>
+                Released by {item.releasedByName || 'Officer'} ·{' '}
+                {item.releaseDate || formatDate(item.releasedAt)}
               </div>
               {item.releaseNotes && (
                 <div style={{ ...s.muted, marginTop: '0.15rem' }}>Note: {item.releaseNotes}</div>
@@ -396,6 +412,1009 @@ export function BeneficiaryPicker({
   );
 }
 
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildInitialReleaseForm(item, summary) {
+  return {
+    recipientName: item?.studentName || item?.affectedPersonName || '',
+    recipientRelationship:
+      item?.affectedSubjectType === 'relative'
+        ? item?.relationshipToStudent || 'Relative / Beneficiary Representative'
+        : 'Beneficiary Student',
+    recipientContactOrId: '',
+    releaseMethod: RELEASE_METHODS.CASH,
+    releaseReferenceNo: '',
+    releaseDate: new Date().toISOString().slice(0, 10),
+    releasedAmount: String(summary?.confirmedAmount ?? 0),
+    releasePhotoDataUrl: '',
+    releaseNotes: '',
+  };
+}
+
+/** Shared modal for releasing TechnoCares / Death Aid funds to a specific recipient person. */
+export function ReleaseAidModal({
+  target,
+  summary,
+  form,
+  setForm,
+  releasing,
+  onPhotoChange,
+  onConfirm,
+  onClose,
+}) {
+  if (!target) return null;
+  const sections = Array.isArray(summary?.contributingSections) ? summary.contributingSections : [];
+  const canConfirm =
+    !releasing &&
+    Boolean(form.releasePhotoDataUrl) &&
+    Boolean(String(form.recipientName || '').trim()) &&
+    Number(form.releasedAmount) >= 0;
+
+  return createPortal(
+    <div
+      style={s.backdrop}
+      onClick={() => !releasing && onClose()}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="release-aid-modal-title"
+    >
+      <div style={{ ...s.modalBox, maxWidth: '640px' }} onClick={(e) => e.stopPropagation()}>
+        <div style={s.modalHeader}>
+          <div>
+            <h4 id="release-aid-modal-title" style={{ margin: 0, color: T.text }}>
+              Release {AID_TYPE_LABELS[target.aidType] || 'TechnoCare'} Fund to Beneficiary
+            </h4>
+            <div style={s.muted}>
+              {target.beneficiaryId} · Student: <strong>{target.studentName}</strong> · Affected:{' '}
+              {target.affectedPersonName}
+            </div>
+          </div>
+          <button type="button" style={s.btn2} disabled={releasing} onClick={onClose}>
+            Close
+          </button>
+        </div>
+
+        <div style={s.modalBody}>
+          {summary?.pendingCount > 0 && (
+            <div style={s.warnBanner}>
+              <strong>Heads up:</strong> {summary.pendingCount} section filing
+              {summary.pendingCount === 1 ? ' is' : 's are'} still awaiting verification (
+              {peso(summary.pendingAmount)}). You may still release the confirmed amount now;
+              releasing will mark this case as distributed and close it to new filings.
+            </div>
+          )}
+
+          {sections.length > 0 && (
+            <div
+              style={{
+                padding: '0.65rem 0.8rem',
+                borderRadius: '0.5rem',
+                border: `1px solid ${T.borderSoft}`,
+                backgroundColor: T.bgTertiary,
+                marginBottom: '0.85rem',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: '0.76rem',
+                  fontWeight: 700,
+                  color: T.text,
+                  marginBottom: '0.4rem',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <span>Confirmed Contributing Sections ({sections.length})</span>
+                <span style={{ color: T.success }}>Total: {peso(summary?.confirmedAmount || 0)}</span>
+              </div>
+              <div style={{ maxHeight: '110px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.22rem' }}>
+                {sections.map((sec) => (
+                  <div
+                    key={sec.collectionId || sec.section}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: '0.76rem',
+                      color: T.textMuted,
+                    }}
+                  >
+                    <span>
+                      {sec.section}
+                      {sec.collectionId ? ` (${sec.collectionId})` : ''}
+                    </span>
+                    <strong style={{ color: T.text }}>{peso(sec.amount)}</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={s.row}>
+            <div style={s.group}>
+              <label style={s.label}>
+                Received by (Specific Person Full Name) <span style={{ color: T.error }}>*</span>
+              </label>
+              <input
+                type="text"
+                style={s.input}
+                value={form.recipientName}
+                onChange={(e) => setForm((p) => ({ ...p, recipientName: e.target.value }))}
+                placeholder="Full name of student or authorized representative"
+              />
+            </div>
+
+            <div style={s.group}>
+              <label style={s.label}>Relationship to Beneficiary</label>
+              <input
+                type="text"
+                style={s.input}
+                value={form.recipientRelationship}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, recipientRelationship: e.target.value }))
+                }
+                placeholder="e.g. Beneficiary Student, Mother, Guardian"
+              />
+            </div>
+          </div>
+
+          <div style={s.row}>
+            <div style={s.group}>
+              <label style={s.label}>
+                Amount Distributed (₱) <span style={{ color: T.error }}>*</span>
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                style={s.input}
+                value={form.releasedAmount}
+                onChange={(e) => setForm((p) => ({ ...p, releasedAmount: e.target.value }))}
+              />
+              <span style={s.muted}>
+                Confirmed collected across {summary?.confirmedCount || 0} section(s):{' '}
+                {peso(summary?.confirmedAmount || 0)}
+              </span>
+            </div>
+
+            <div style={s.group}>
+              <label style={s.label}>Distribution Method</label>
+              <select
+                style={s.select}
+                value={form.releaseMethod || RELEASE_METHODS.CASH}
+                onChange={(e) => setForm((p) => ({ ...p, releaseMethod: e.target.value }))}
+              >
+                {Object.entries(RELEASE_METHOD_LABELS).map(([val, label]) => (
+                  <option key={val} value={val}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div style={s.row}>
+            <div style={s.group}>
+              <label style={s.label}>Recipient Student ID / Contact No.</label>
+              <input
+                type="text"
+                style={s.input}
+                value={form.recipientContactOrId || ''}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, recipientContactOrId: e.target.value }))
+                }
+                placeholder="e.g. 2024-10842 or 0917xxxxxxx"
+              />
+            </div>
+
+            <div style={s.group}>
+              <label style={s.label}>Voucher / Transfer Reference #</label>
+              <input
+                type="text"
+                style={s.input}
+                value={form.releaseReferenceNo || ''}
+                onChange={(e) => setForm((p) => ({ ...p, releaseReferenceNo: e.target.value }))}
+                placeholder="e.g. TC-REL-001 or GCash Ref #"
+              />
+            </div>
+          </div>
+
+          <div style={s.row}>
+            <div style={s.group}>
+              <label style={s.label}>Date Distributed</label>
+              <input
+                type="date"
+                style={s.input}
+                value={form.releaseDate || ''}
+                onChange={(e) => setForm((p) => ({ ...p, releaseDate: e.target.value }))}
+              />
+            </div>
+
+            <div style={s.group}>
+              <label style={s.label}>Handover Notes (optional)</label>
+              <input
+                type="text"
+                style={s.input}
+                value={form.releaseNotes}
+                onChange={(e) => setForm((p) => ({ ...p, releaseNotes: e.target.value }))}
+                placeholder="e.g. Handed over at SSG Office with signed receipt"
+              />
+            </div>
+          </div>
+
+          <div style={s.group}>
+            <label style={s.label}>
+              Handover Photo Evidence <span style={{ color: T.error }}>* (Required)</span>
+            </label>
+            <input type="file" accept="image/*" onChange={onPhotoChange} />
+            {!form.releasePhotoDataUrl ? (
+              <span style={{ ...s.muted, color: T.warning, marginTop: '0.35rem' }}>
+                Attach a photo proving the fund was handed over to the recipient before confirming
+                release.
+              </span>
+            ) : (
+              <div
+                style={{
+                  marginTop: '0.6rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.75rem',
+                }}
+              >
+                <img
+                  src={form.releasePhotoDataUrl}
+                  alt="Handover photo preview"
+                  style={{ ...s.thumb, width: '96px', height: '96px', cursor: 'default' }}
+                />
+                <span style={{ fontSize: '0.8rem', color: T.success, fontWeight: 600 }}>
+                  Photo evidence attached and ready for audit record.
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div style={s.modalFooter}>
+          <button type="button" style={s.btn2} disabled={releasing} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            style={canConfirm ? s.btn : { ...s.btn, ...S.disabled }}
+            disabled={!canConfirm}
+            onClick={onConfirm}
+          >
+            {releasing ? 'Releasing…' : 'Confirm Release to Beneficiary'}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/** Printable official distribution voucher / handover receipt for released TechnoCares cases. */
+export function ReleaseReceiptModal({ item, summary, onClose }) {
+  if (!item) return null;
+  const sections = Array.isArray(summary?.contributingSections) ? summary.contributingSections : [];
+  const methodLabel = RELEASE_METHOD_LABELS[item.releaseMethod] || RELEASE_METHOD_LABELS.cash;
+
+  const handlePrint = () => {
+    const win = window.open('', '_blank', 'width=760,height=920');
+    if (!win) return;
+    const sectionRowsHtml =
+      sections.length > 0
+        ? sections
+            .map(
+              (sec) =>
+                `<tr><td>${escapeHtml(sec.section)}</td><td>${escapeHtml(
+                  sec.collectionId || '—'
+                )}</td><td style="text-align:right">${escapeHtml(peso(sec.amount))}</td></tr>`
+            )
+            .join('')
+        : '<tr><td colspan="3" style="text-align:center;color:#666">No itemized confirmed sections linked</td></tr>';
+
+    win.document.write(`<!doctype html>
+<html>
+<head>
+  <title>TechnoCares Distribution Voucher - ${escapeHtml(item.beneficiaryId)}</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 28px; color: #111; max-width: 700px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 0 0 4px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .sub { color: #555; font-size: 12px; margin-bottom: 18px; }
+    .box { border: 1px solid #ccc; border-radius: 6px; padding: 14px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px; }
+    .lbl { color: #666; font-size: 11px; text-transform: uppercase; }
+    .val { font-weight: 700; margin-top: 2px; }
+    .amount { font-size: 22px; color: #0f766e; font-weight: 800; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+    th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; }
+    th { background: #f3f4f6; }
+    .photo { max-width: 260px; max-height: 220px; border: 1px solid #ccc; border-radius: 6px; margin-top: 8px; }
+    .sigs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 36px; font-size: 12px; }
+    .sig-line { border-top: 1px solid #111; padding-top: 6px; text-align: center; }
+  </style>
+</head>
+<body>
+  <h1>SSG TechnoCares — Official Aid Distribution Voucher</h1>
+  <div class="sub">Case ID: ${escapeHtml(item.beneficiaryId)} · Type: ${escapeHtml(
+      AID_TYPE_LABELS[item.aidType] || item.aidType
+    )} · Status: RELEASED</div>
+
+  <div class="box">
+    <div class="lbl">Total Fund Distributed</div>
+    <div class="amount">${escapeHtml(peso(item.releasedAmount))}</div>
+  </div>
+
+  <div class="box">
+    <div class="grid">
+      <div><div class="lbl">Beneficiary Student</div><div class="val">${escapeHtml(item.studentName)}</div></div>
+      <div><div class="lbl">Affected Person</div><div class="val">${escapeHtml(item.affectedPersonName)}</div></div>
+      <div><div class="lbl">Received By (Specific Person)</div><div class="val">${escapeHtml(item.recipientName)}</div></div>
+      <div><div class="lbl">Relationship</div><div class="val">${escapeHtml(item.recipientRelationship || 'Beneficiary')}</div></div>
+      <div><div class="lbl">Recipient ID / Contact</div><div class="val">${escapeHtml(item.recipientContactOrId || '—')}</div></div>
+      <div><div class="lbl">Distribution Method</div><div class="val">${escapeHtml(methodLabel)}</div></div>
+      <div><div class="lbl">Reference / Voucher #</div><div class="val">${escapeHtml(item.releaseReferenceNo || '—')}</div></div>
+      <div><div class="lbl">Date Distributed</div><div class="val">${escapeHtml(
+        item.releaseDate || formatDate(item.releasedAt)
+      )}</div></div>
+    </div>
+    ${
+      item.releaseNotes
+        ? `<div style="margin-top:10px;font-size:12px"><strong>Notes:</strong> ${escapeHtml(
+            item.releaseNotes
+          )}</div>`
+        : ''
+    }
+  </div>
+
+  <div class="box">
+    <div class="lbl">Contributing Sections Breakdown (${sections.length})</div>
+    <table>
+      <thead><tr><th>Section</th><th>Collection ID</th><th style="text-align:right">Confirmed Amount</th></tr></thead>
+      <tbody>${sectionRowsHtml}</tbody>
+    </table>
+  </div>
+
+  ${
+    item.releasePhotoDataUrl
+      ? `<div class="box"><div class="lbl">Handover Photo Evidence</div><img class="photo" src="${escapeHtml(
+          item.releasePhotoDataUrl
+        )}" alt="Handover Evidence"/></div>`
+      : ''
+  }
+
+  <div class="sigs">
+    <div><div class="sig-line"><strong>${escapeHtml(
+      item.recipientName
+    )}</strong><br/>Recipient Signature Over Printed Name</div></div>
+    <div><div class="sig-line"><strong>${escapeHtml(
+      item.releasedByName || 'SSG Officer'
+    )}</strong><br/>Releasing Officer (${escapeHtml(item.releasedByRole || 'Officer')})</div></div>
+  </div>
+  <script>window.onload = function(){ window.print(); };</script>
+</body>
+</html>`);
+    win.document.close();
+  };
+
+  return createPortal(
+    <div
+      style={s.backdrop}
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="TechnoCares Fund Distribution Receipt"
+    >
+      <div style={{ ...s.modalBox, maxWidth: '640px' }} onClick={(e) => e.stopPropagation()}>
+        <div style={s.modalHeader}>
+          <div>
+            <h4 style={{ margin: 0, color: T.text }}>Official TechnoCares Distribution Receipt</h4>
+            <div style={s.muted}>
+              {item.beneficiaryId} · {AID_TYPE_LABELS[item.aidType] || item.aidType}
+            </div>
+          </div>
+          <button type="button" style={s.btn2} onClick={onClose}>
+            Close
+          </button>
+        </div>
+
+        <div style={s.modalBody}>
+          <div
+            style={{
+              padding: '0.9rem',
+              borderRadius: '0.6rem',
+              border: `1px solid ${T.success}`,
+              backgroundColor: T.bgTertiary,
+              marginBottom: '0.9rem',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.5rem',
+            }}
+          >
+            <div>
+              <div style={s.muted}>Amount Distributed</div>
+              <div style={{ fontSize: '1.4rem', fontWeight: 800, color: T.success }}>
+                {peso(item.releasedAmount)}
+              </div>
+            </div>
+            <span style={statusPill('success')}>Distributed to Recipient</span>
+          </div>
+
+          <div style={s.row}>
+            <div style={s.group}>
+              <span style={s.muted}>Received By (Specific Person)</span>
+              <strong style={{ color: T.text }}>{item.recipientName}</strong>
+              {item.recipientRelationship && (
+                <span style={s.muted}>{item.recipientRelationship}</span>
+              )}
+            </div>
+            <div style={s.group}>
+              <span style={s.muted}>Beneficiary Student &amp; Affected Person</span>
+              <strong style={{ color: T.text }}>{item.studentName}</strong>
+              <span style={s.muted}>Affected: {item.affectedPersonName}</span>
+            </div>
+            <div style={s.group}>
+              <span style={s.muted}>Distribution Method &amp; Reference</span>
+              <strong style={{ color: T.text }}>{methodLabel}</strong>
+              <span style={s.muted}>
+                {item.releaseReferenceNo ? `Ref: ${item.releaseReferenceNo}` : 'No reference #'}
+                {item.recipientContactOrId ? ` · ID/Contact: ${item.recipientContactOrId}` : ''}
+              </span>
+            </div>
+            <div style={s.group}>
+              <span style={s.muted}>Released By &amp; Date</span>
+              <strong style={{ color: T.text }}>{item.releasedByName || 'SSG Officer'}</strong>
+              <span style={s.muted}>
+                {item.releaseDate || formatDate(item.releasedAt)}
+              </span>
+            </div>
+          </div>
+
+          {item.releaseNotes && (
+            <div style={{ ...s.muted, marginBottom: '0.75rem' }}>
+              <strong style={{ color: T.text }}>Handover Notes:</strong> {item.releaseNotes}
+            </div>
+          )}
+
+          {sections.length > 0 && (
+            <div
+              style={{
+                padding: '0.65rem 0.8rem',
+                borderRadius: '0.5rem',
+                border: `1px solid ${T.borderSoft}`,
+                backgroundColor: T.bgTertiary,
+                marginBottom: '0.85rem',
+              }}
+            >
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: T.text, marginBottom: '0.4rem' }}>
+                Contributing Sections ({sections.length})
+              </div>
+              <div style={{ maxHeight: '130px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                {sections.map((sec) => (
+                  <div
+                    key={sec.collectionId || sec.section}
+                    style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: T.textMuted }}
+                  >
+                    <span>
+                      {sec.section} {sec.collectionId ? `(${sec.collectionId})` : ''}
+                    </span>
+                    <strong style={{ color: T.text }}>{peso(sec.amount)}</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {item.releasePhotoDataUrl && (
+            <div style={{ textAlign: 'center', marginTop: '0.5rem' }}>
+              <div style={{ ...s.muted, marginBottom: '0.35rem' }}>Handover Photo Evidence</div>
+              <img
+                src={item.releasePhotoDataUrl}
+                alt={`Handover evidence for ${item.recipientName}`}
+                style={{
+                  maxWidth: '100%',
+                  maxHeight: '240px',
+                  borderRadius: '0.5rem',
+                  border: `1px solid ${T.border}`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div style={s.modalFooter}>
+          <button type="button" style={s.btn2} onClick={onClose}>
+            Close
+          </button>
+          <button type="button" style={s.btn} onClick={handlePrint}>
+            Print Distribution Receipt
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/** Confirmation modal for safely deleting a mis-input or duplicate beneficiary case. */
+export function DeleteBeneficiaryModal({
+  target,
+  reason,
+  setReason,
+  deleting,
+  onConfirm,
+  onClose,
+}) {
+  if (!target) return null;
+  return createPortal(
+    <div
+      style={s.backdrop}
+      onClick={() => !deleting && onClose()}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="delete-beneficiary-modal-title"
+    >
+      <div style={{ ...s.modalBox, maxWidth: '480px' }} onClick={(e) => e.stopPropagation()}>
+        <div style={s.modalHeader}>
+          <div>
+            <h4 id="delete-beneficiary-modal-title" style={{ margin: 0, color: T.error }}>
+              Delete Beneficiary Case
+            </h4>
+            <div style={s.muted}>
+              {target.beneficiaryId} · {target.studentName}
+            </div>
+          </div>
+          <button type="button" style={s.btn2} disabled={deleting} onClick={onClose}>
+            Close
+          </button>
+        </div>
+
+        <div style={s.modalBody}>
+          <p style={{ margin: '0 0 0.85rem', color: T.text, fontSize: '0.86rem', lineHeight: 1.5 }}>
+            Remove <strong>{target.studentName}</strong> (Affected:{' '}
+            <strong>{target.affectedPersonName}</strong>) from TechnoCares / Death Aid? This action
+            is logged in the Audit Trail and cannot be undone.
+          </p>
+          <div style={s.group}>
+            <label style={s.label}>Reason for deletion (optional)</label>
+            <input
+              type="text"
+              style={s.input}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="e.g. Mis-input typo in student name or duplicate entry"
+              disabled={deleting}
+            />
+          </div>
+        </div>
+
+        <div style={s.modalFooter}>
+          <button type="button" style={s.btn2} disabled={deleting} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            style={deleting ? { ...s.btnDanger, ...S.disabled } : s.btnDanger}
+            disabled={deleting}
+            onClick={onConfirm}
+          >
+            {deleting ? 'Deleting…' : 'Confirm Delete'}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+/** Dedicated Officer tab: TechnoCares Fund Release & Distribution to Specific Beneficiaries. */
+export function FundReleaseView({ actor, say }) {
+  const [cases, setCases] = useState([]);
+  const [collections, setCollections] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [filterMode, setFilterMode] = useState('all'); // 'all' | 'ready' | 'released'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedCaseId, setExpandedCaseId] = useState(null);
+  const [viewing, setViewing] = useState(null);
+  const [receiptTarget, setReceiptTarget] = useState(null);
+
+  const [releaseTarget, setReleaseTarget] = useState(null);
+  const [releaseForm, setReleaseForm] = useState(() => buildInitialReleaseForm(null, null));
+  const [releasing, setReleasing] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [caseRows, colRows] = await Promise.all([
+        listBeneficiaryCases(),
+        listCollections().catch(() => []),
+      ]);
+      setCases(caseRows);
+      setCollections(colRows);
+    } catch (e) {
+      say('error', `Could not load TechnoCares fund release data: ${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }, [say]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!releaseTarget && !viewing && !receiptTarget) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        if (!releasing) setReleaseTarget(null);
+        setViewing(null);
+        setReceiptTarget(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [releaseTarget, viewing, receiptTarget, releasing]);
+
+  const metrics = useMemo(
+    () => computeFundReleaseDashboardMetrics(cases, collections),
+    [cases, collections]
+  );
+
+  const filterBySearch = useCallback(
+    (list) => {
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return list;
+      return list.filter(
+        (item) =>
+          String(item.beneficiaryId || '').toLowerCase().includes(q) ||
+          String(item.studentName || '').toLowerCase().includes(q) ||
+          String(item.affectedPersonName || '').toLowerCase().includes(q) ||
+          String(item.recipientName || '').toLowerCase().includes(q) ||
+          String(item.studentProgramSection || '').toLowerCase().includes(q) ||
+          String(item.releaseReferenceNo || '').toLowerCase().includes(q)
+      );
+    },
+    [searchQuery]
+  );
+
+  const visibleReady = useMemo(
+    () => (filterMode === 'released' ? [] : filterBySearch(metrics.readyCases)),
+    [filterMode, metrics.readyCases, filterBySearch]
+  );
+  const visibleReleased = useMemo(
+    () => (filterMode === 'ready' ? [] : filterBySearch(metrics.releasedCases)),
+    [filterMode, metrics.releasedCases, filterBySearch]
+  );
+
+  const openReleaseModal = (enrichedItem) => {
+    setReleaseTarget(enrichedItem);
+    setReleaseForm(buildInitialReleaseForm(enrichedItem, enrichedItem.summary));
+  };
+
+  const onReleasePhoto = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      return say('error', 'Please choose a photo image file as handover evidence.');
+    }
+    try {
+      const dataUrl = await compressImage(file, { maxSize: 1200, quality: 0.8 });
+      setReleaseForm((prev) => ({ ...prev, releasePhotoDataUrl: dataUrl }));
+    } catch {
+      say('error', 'Could not process that photo. Try another image file.');
+    }
+  };
+
+  const handleConfirmRelease = async () => {
+    if (!releaseTarget || releasing) return;
+    setReleasing(true);
+    try {
+      const res = await releaseBeneficiaryAid({
+        beneficiary: releaseTarget,
+        recipientName: releaseForm.recipientName,
+        recipientRelationship: releaseForm.recipientRelationship,
+        recipientContactOrId: releaseForm.recipientContactOrId,
+        releaseMethod: releaseForm.releaseMethod,
+        releaseReferenceNo: releaseForm.releaseReferenceNo,
+        releaseDate: releaseForm.releaseDate,
+        releasedAmount: Number(releaseForm.releasedAmount),
+        releasePhotoDataUrl: releaseForm.releasePhotoDataUrl,
+        releaseNotes: releaseForm.releaseNotes,
+        confirmedCount: releaseTarget.summary?.confirmedCount || 0,
+        officer: actor,
+      });
+      say(
+        'success',
+        `Distributed ${peso(res.releasedAmount)} to ${res.recipientName} (${
+          RELEASE_METHOD_LABELS[res.releaseMethod] || 'Cash Handover'
+        }) with handover photo evidence recorded in the audit trail.`
+      );
+      setReleaseTarget(null);
+      await load();
+    } catch (e) {
+      say('error', e.message);
+    } finally {
+      setReleasing(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await deleteBeneficiaryCase({
+        beneficiary: deleteTarget,
+        reason: deleteReason,
+        officer: actor,
+      });
+      say('success', `Beneficiary case ${deleteTarget.beneficiaryId} (${deleteTarget.studentName}) deleted.`);
+      setDeleteTarget(null);
+      setDeleteReason('');
+      await load();
+    } catch (e) {
+      say('error', e.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div>
+      {/* KPI Summary Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+          gap: '0.85rem',
+          marginBottom: '1rem',
+        }}
+      >
+        <div style={{ ...s.card, marginBottom: 0 }}>
+          <div style={s.muted}>Confirmed Funds Ready to Release</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 800, color: T.accent, marginTop: '0.2rem' }}>
+            {peso(metrics.totalReadyAmount)}
+          </div>
+          <div style={s.muted}>
+            {metrics.readyCount} active case{metrics.readyCount === 1 ? '' : 's'} ({metrics.readyWithFundsCount} with confirmed funds)
+          </div>
+        </div>
+        <div style={{ ...s.card, marginBottom: 0 }}>
+          <div style={s.muted}>Total Funds Distributed</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 800, color: T.success, marginTop: '0.2rem' }}>
+            {peso(metrics.totalDistributedAmount)}
+          </div>
+          <div style={s.muted}>
+            {metrics.releasedCount} beneficiary case{metrics.releasedCount === 1 ? '' : 's'} released
+          </div>
+        </div>
+        <div style={{ ...s.card, marginBottom: 0 }}>
+          <div style={s.muted}>Awaiting Verification</div>
+          <div style={{ fontSize: '1.35rem', fontWeight: 800, color: T.warning, marginTop: '0.2rem' }}>
+            {peso(metrics.totalPendingAmount)}
+          </div>
+          <div style={s.muted}>Pending section remittances not yet confirmed</div>
+        </div>
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <div style={{ ...s.card, display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+          {[
+            { id: 'all', label: `All Cases (${cases.length})` },
+            { id: 'ready', label: `Ready to Release (${metrics.readyCount})` },
+            { id: 'released', label: `Distributed (${metrics.releasedCount})` },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              style={filterMode === opt.id ? s.btn : s.btn2}
+              onClick={() => setFilterMode(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <input
+          type="text"
+          style={{ ...s.input, minWidth: '240px', flex: '1 1 240px', maxWidth: '380px' }}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search student, recipient, case ID, or ref #…"
+          aria-label="Search TechnoCares fund releases"
+        />
+      </div>
+
+      {loading ? (
+        <div style={s.card}>
+          <p style={S.helper}>Loading TechnoCares fund release records…</p>
+        </div>
+      ) : (
+        <>
+          {/* Ready to Release Section */}
+          {filterMode !== 'released' && (
+            <div style={s.card}>
+              <h3 style={S.sectionTitle}>Ready to Release to Specific Beneficiary</h3>
+              <p style={{ ...s.muted, marginTop: '-0.35rem', marginBottom: '0.85rem' }}>
+                Verify each beneficiary&apos;s confirmed collections, then release the funds directly
+                to the student or authorized representative with mandatory handover photo evidence.
+              </p>
+              {visibleReady.length === 0 ? (
+                <p style={S.helper}>No unreleased beneficiary cases match your current filter.</p>
+              ) : (
+                visibleReady.map((item) => {
+                  const isExpanded = expandedCaseId === item.beneficiaryId;
+                  const sections = item.summary?.contributingSections || [];
+                  return (
+                    <CaseSummary
+                      key={item.beneficiaryId}
+                      item={item}
+                      summary={item.summary}
+                      onView={(target, mode) => setViewing({ item: target, mode })}
+                    >
+                      <button
+                        type="button"
+                        style={s.btn}
+                        onClick={() => openReleaseModal(item)}
+                      >
+                        Release Fund to Person ({peso(item.summary?.confirmedAmount || 0)})
+                      </button>
+                      {(() => {
+                        const delCheck = canDeleteBeneficiaryCase(item, collections);
+                        return (
+                          <button
+                            type="button"
+                            style={delCheck.allowed ? s.btnDanger : { ...s.btnDanger, ...S.disabled }}
+                            disabled={!delCheck.allowed}
+                            title={
+                              delCheck.allowed
+                                ? 'Delete mis-input or duplicate beneficiary case'
+                                : delCheck.reason
+                            }
+                            onClick={() => {
+                              setDeleteTarget(item);
+                              setDeleteReason('');
+                            }}
+                          >
+                            Delete
+                          </button>
+                        );
+                      })()}
+                      {sections.length > 0 && (
+                        <button
+                          type="button"
+                          style={s.btn2}
+                          onClick={() =>
+                            setExpandedCaseId(isExpanded ? null : item.beneficiaryId)
+                          }
+                        >
+                          {isExpanded
+                            ? 'Hide Section Breakdown'
+                            : `Contributing Sections (${sections.length})`}
+                        </button>
+                      )}
+                      {isExpanded && sections.length > 0 && (
+                        <div
+                          style={{
+                            width: '100%',
+                            marginTop: '0.5rem',
+                            padding: '0.6rem 0.75rem',
+                            borderRadius: '0.5rem',
+                            border: `1px solid ${T.borderSoft}`,
+                            backgroundColor: T.bgCard,
+                          }}
+                        >
+                          <div style={{ fontSize: '0.76rem', fontWeight: 700, color: T.text, marginBottom: '0.35rem' }}>
+                            Confirmed Section Contributions
+                          </div>
+                          {sections.map((sec) => (
+                            <div
+                              key={sec.collectionId || sec.section}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                fontSize: '0.76rem',
+                                color: T.textMuted,
+                                padding: '0.15rem 0',
+                              }}
+                            >
+                              <span>
+                                {sec.section} {sec.collectionId ? `· ${sec.collectionId}` : ''}
+                              </span>
+                              <strong style={{ color: T.text }}>{peso(sec.amount)}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </CaseSummary>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* Distributed / Released History Section */}
+          {filterMode !== 'ready' && (
+            <div style={s.card}>
+              <h3 style={S.sectionTitle}>Distributed Funds History</h3>
+              {visibleReleased.length === 0 ? (
+                <p style={S.helper}>No funds have been released to beneficiaries yet.</p>
+              ) : (
+                visibleReleased.map((item) => (
+                  <CaseSummary
+                    key={item.beneficiaryId}
+                    item={item}
+                    summary={item.summary}
+                    onView={(target, mode) => setViewing({ item: target, mode })}
+                  >
+                    <button
+                      type="button"
+                      style={s.btn}
+                      onClick={() => setReceiptTarget(item)}
+                    >
+                      View / Print Distribution Receipt
+                    </button>
+                  </CaseSummary>
+                ))
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      <ReleaseAidModal
+        target={releaseTarget}
+        summary={releaseTarget?.summary}
+        form={releaseForm}
+        setForm={setReleaseForm}
+        releasing={releasing}
+        onPhotoChange={onReleasePhoto}
+        onConfirm={handleConfirmRelease}
+        onClose={() => setReleaseTarget(null)}
+      />
+
+      <ReleaseReceiptModal
+        item={receiptTarget}
+        summary={receiptTarget?.summary}
+        onClose={() => setReceiptTarget(null)}
+      />
+
+      <DeleteBeneficiaryModal
+        target={deleteTarget}
+        reason={deleteReason}
+        setReason={setDeleteReason}
+        deleting={deleting}
+        onConfirm={handleConfirmDelete}
+        onClose={() => setDeleteTarget(null)}
+      />
+
+      <MemoLightbox
+        beneficiary={viewing?.item}
+        mode={viewing?.mode}
+        onClose={() => setViewing(null)}
+      />
+    </div>
+  );
+}
+
 /** Officer tab: publish, close, and release beneficiary cases with mandatory photo evidence. */
 export function BeneficiariesView({ actor, say }) {
   const [cases, setCases] = useState([]);
@@ -404,17 +1423,17 @@ export function BeneficiariesView({ actor, say }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState(null);
+  const [receiptTarget, setReceiptTarget] = useState(null);
 
   // Release Aid Modal state
   const [releaseTarget, setReleaseTarget] = useState(null);
-  const [releaseForm, setReleaseForm] = useState({
-    recipientName: '',
-    recipientRelationship: '',
-    releasedAmount: '',
-    releasePhotoDataUrl: '',
-    releaseNotes: '',
-  });
+  const [releaseForm, setReleaseForm] = useState(() => buildInitialReleaseForm(null, null));
   const [releasing, setReleasing] = useState(false);
+
+  // Delete Mis-input Beneficiary Modal state
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -516,22 +1535,13 @@ export function BeneficiariesView({ actor, say }) {
   };
 
   const openReleaseModal = (item) => {
-    const summary = summariesByCase[item.beneficiaryId] || { confirmedAmount: 0, confirmedCount: 0 };
+    const summary = summariesByCase[item.beneficiaryId] || { confirmedAmount: 0, confirmedCount: 0, contributingSections: [] };
     setReleaseTarget(item);
-    setReleaseForm({
-      recipientName: item.studentName || item.affectedPersonName || '',
-      recipientRelationship:
-        item.affectedSubjectType === 'relative'
-          ? item.relationshipToStudent || 'Relative / Beneficiary Representative'
-          : 'Beneficiary Student',
-      releasedAmount: String(summary.confirmedAmount || 0),
-      releasePhotoDataUrl: '',
-      releaseNotes: '',
-    });
+    setReleaseForm(buildInitialReleaseForm(item, summary));
   };
 
   const handleConfirmRelease = async () => {
-    if (!releaseTarget) return;
+    if (!releaseTarget || releasing) return;
     const summary = summariesByCase[releaseTarget.beneficiaryId] || { confirmedCount: 0 };
     setReleasing(true);
     try {
@@ -539,6 +1549,10 @@ export function BeneficiariesView({ actor, say }) {
         beneficiary: releaseTarget,
         recipientName: releaseForm.recipientName,
         recipientRelationship: releaseForm.recipientRelationship,
+        recipientContactOrId: releaseForm.recipientContactOrId,
+        releaseMethod: releaseForm.releaseMethod,
+        releaseReferenceNo: releaseForm.releaseReferenceNo,
+        releaseDate: releaseForm.releaseDate,
         releasedAmount: Number(releaseForm.releasedAmount),
         releasePhotoDataUrl: releaseForm.releasePhotoDataUrl,
         releaseNotes: releaseForm.releaseNotes,
@@ -555,6 +1569,26 @@ export function BeneficiariesView({ actor, say }) {
       say('error', e.message);
     } finally {
       setReleasing(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await deleteBeneficiaryCase({
+        beneficiary: deleteTarget,
+        reason: deleteReason,
+        officer: actor,
+      });
+      say('success', `Beneficiary case ${deleteTarget.beneficiaryId} (${deleteTarget.studentName}) deleted.`);
+      setDeleteTarget(null);
+      setDeleteReason('');
+      await load();
+    } catch (e) {
+      say('error', e.message);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -681,7 +1715,7 @@ export function BeneficiariesView({ actor, say }) {
                 summary={summariesByCase[item.beneficiaryId]}
                 onView={(target, mode) => setViewing({ item: target, mode })}
               >
-                {!isReleased && (
+                {!isReleased ? (
                   <>
                     <button
                       type="button"
@@ -693,7 +1727,41 @@ export function BeneficiariesView({ actor, say }) {
                     <button type="button" style={s.btn2} onClick={() => toggle(item)}>
                       {item.status === BENEFICIARY_STATUS.OPEN ? 'Close case' : 'Reopen case'}
                     </button>
+                    {(() => {
+                      const delCheck = canDeleteBeneficiaryCase(item, collections);
+                      return (
+                        <button
+                          type="button"
+                          style={delCheck.allowed ? s.btnDanger : { ...s.btnDanger, ...S.disabled }}
+                          disabled={!delCheck.allowed}
+                          title={
+                            delCheck.allowed
+                              ? 'Delete mis-input or duplicate beneficiary case'
+                              : delCheck.reason
+                          }
+                          onClick={() => {
+                            setDeleteTarget(item);
+                            setDeleteReason('');
+                          }}
+                        >
+                          Delete
+                        </button>
+                      );
+                    })()}
                   </>
+                ) : (
+                  <button
+                    type="button"
+                    style={s.btn}
+                    onClick={() =>
+                      setReceiptTarget({
+                        ...item,
+                        summary: summariesByCase[item.beneficiaryId],
+                      })
+                    }
+                  >
+                    View / Print Distribution Receipt
+                  </button>
                 )}
               </CaseSummary>
             );
@@ -701,158 +1769,31 @@ export function BeneficiariesView({ actor, say }) {
         )}
       </div>
 
-      {releaseTarget &&
-        createPortal(
-          <div
-            style={s.backdrop}
-            onClick={() => !releasing && setReleaseTarget(null)}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="release-aid-modal-title"
-          >
-            <div style={s.modalBox} onClick={(e) => e.stopPropagation()}>
-              <div style={s.modalHeader}>
-                <div>
-                  <h4 id="release-aid-modal-title" style={{ margin: 0, color: T.text }}>
-                    Release {AID_TYPE_LABELS[releaseTarget.aidType] || 'Death Aid'} to Beneficiary
-                  </h4>
-                  <div style={s.muted}>
-                    {releaseTarget.studentName} · Affected: {releaseTarget.affectedPersonName}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  style={s.btn2}
-                  disabled={releasing}
-                  onClick={() => setReleaseTarget(null)}
-                >
-                  Close
-                </button>
-              </div>
+      <ReleaseAidModal
+        target={releaseTarget}
+        summary={releaseSummary}
+        form={releaseForm}
+        setForm={setReleaseForm}
+        releasing={releasing}
+        onPhotoChange={onReleasePhoto}
+        onConfirm={handleConfirmRelease}
+        onClose={() => setReleaseTarget(null)}
+      />
 
-              <div style={s.modalBody}>
-                {releaseSummary?.pendingCount > 0 && (
-                  <div style={s.warnBanner}>
-                    <strong>Heads up:</strong> {releaseSummary.pendingCount} section filing
-                    {releaseSummary.pendingCount === 1 ? ' is' : 's are'} still awaiting verification
-                    ({peso(releaseSummary.pendingAmount)}). You may still release the confirmed amount
-                    now; releasing will close this case to further filings.
-                  </div>
-                )}
+      <ReleaseReceiptModal
+        item={receiptTarget}
+        summary={receiptTarget?.summary}
+        onClose={() => setReceiptTarget(null)}
+      />
 
-                <div style={s.row}>
-                  <div style={s.group}>
-                    <label style={s.label}>Amount to release (₱) *</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      style={s.input}
-                      value={releaseForm.releasedAmount}
-                      onChange={(e) =>
-                        setReleaseForm((p) => ({ ...p, releasedAmount: e.target.value }))
-                      }
-                    />
-                    <span style={s.muted}>
-                      Confirmed collected across {releaseSummary?.confirmedCount || 0} section(s):{' '}
-                      {peso(releaseSummary?.confirmedAmount || 0)}
-                    </span>
-                  </div>
-
-                  <div style={s.group}>
-                    <label style={s.label}>Received by (Recipient Full Name) *</label>
-                    <input
-                      type="text"
-                      style={s.input}
-                      value={releaseForm.recipientName}
-                      onChange={(e) =>
-                        setReleaseForm((p) => ({ ...p, recipientName: e.target.value }))
-                      }
-                      placeholder="Full name of student or authorized relative"
-                    />
-                  </div>
-                </div>
-
-                <div style={s.row}>
-                  <div style={s.group}>
-                    <label style={s.label}>Recipient relationship</label>
-                    <input
-                      type="text"
-                      style={s.input}
-                      value={releaseForm.recipientRelationship}
-                      onChange={(e) =>
-                        setReleaseForm((p) => ({ ...p, recipientRelationship: e.target.value }))
-                      }
-                      placeholder="e.g. Beneficiary Student, Mother, Guardian"
-                    />
-                  </div>
-
-                  <div style={s.group}>
-                    <label style={s.label}>Handover notes (optional)</label>
-                    <input
-                      type="text"
-                      style={s.input}
-                      value={releaseForm.releaseNotes}
-                      onChange={(e) =>
-                        setReleaseForm((p) => ({ ...p, releaseNotes: e.target.value }))
-                      }
-                      placeholder="e.g. Released at SSG Office with signed receipt"
-                    />
-                  </div>
-                </div>
-
-                <div style={s.group}>
-                  <label style={s.label}>
-                    Handover Photo Evidence <span style={{ color: T.error }}>* (Required)</span>
-                  </label>
-                  <input type="file" accept="image/*" onChange={onReleasePhoto} />
-                  {!releaseForm.releasePhotoDataUrl ? (
-                    <span style={{ ...s.muted, color: T.warning, marginTop: '0.35rem' }}>
-                      Attach a photo proving the aid was handed over to the beneficiary before confirming release.
-                    </span>
-                  ) : (
-                    <div style={{ marginTop: '0.6rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <img
-                        src={releaseForm.releasePhotoDataUrl}
-                        alt="Handover photo preview"
-                        style={{ ...s.thumb, width: '96px', height: '96px', cursor: 'default' }}
-                      />
-                      <span style={{ fontSize: '0.8rem', color: T.success, fontWeight: 600 }}>
-                        Photo evidence attached and ready for audit record.
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div style={s.modalFooter}>
-                <button
-                  type="button"
-                  style={s.btn2}
-                  disabled={releasing}
-                  onClick={() => setReleaseTarget(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  style={
-                    releasing || !releaseForm.releasePhotoDataUrl || !releaseForm.recipientName.trim()
-                      ? { ...s.btn, ...S.disabled }
-                      : s.btn
-                  }
-                  disabled={
-                    releasing || !releaseForm.releasePhotoDataUrl || !releaseForm.recipientName.trim()
-                  }
-                  onClick={handleConfirmRelease}
-                >
-                  {releasing ? 'Releasing…' : 'Confirm Release with Photo Evidence'}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <DeleteBeneficiaryModal
+        target={deleteTarget}
+        reason={deleteReason}
+        setReason={setDeleteReason}
+        deleting={deleting}
+        onConfirm={handleConfirmDelete}
+        onClose={() => setDeleteTarget(null)}
+      />
 
       <MemoLightbox
         beneficiary={viewing?.item}

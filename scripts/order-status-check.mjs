@@ -7,6 +7,8 @@ import {
   executeOrderStatusUpdate,
   normalizeOrderStatusUpper,
   computeOrderStatistics,
+  extractOrderProductOptions,
+  filterOrdersList,
 } from '../src/components/Data/orderStatusTransition.js';
 
 let failed = 0;
@@ -253,6 +255,79 @@ console.log('\n=== Slice 5: Non-string orderStatus values (boolean/number/object
       normalizeOrderStatusUpper(null) === '' &&
       normalizeOrderStatusUpper({ a: 1 }) === '' &&
       normalizeOrderStatusUpper('claimed') === 'CLAIMED'
+  );
+}
+
+console.log('\n=== Slice 6: Product Filter & Multi-Field Order Search ===');
+{
+  const sampleOrders = [
+    {
+      docId: 'o1',
+      orderId: 'ORD-DB-0001',
+      orderStatus: 'Claimed',
+      claimed: true,
+      customerInfo: { fullName: 'Juan Dela Cruz', email: 'juan@ctu.edu.ph', schoolID: '1324567' },
+      productInfo: { productName: 'CTU Uniform', size: 'Large', color: 'White', totalPrice: 500 },
+      paymentInfo: { paymentMethod: 'Cash', referenceNumber: '' },
+    },
+    {
+      docId: 'o2',
+      orderId: 'ORD-DB-0002',
+      orderStatus: 'Pending',
+      claimed: false,
+      customerInfo: { fullName: 'Maria Santos', email: 'maria@ctu.edu.ph', schoolID: '1324568' },
+      productInfo: { productName: 'ctu uniform', size: 'Medium', color: 'White', totalPrice: 500 },
+      paymentInfo: { paymentMethod: 'Online', referenceNumber: 'GCASH-8811' },
+    },
+    {
+      docId: 'o3',
+      orderId: 'ORD-DB-0003',
+      orderStatus: 'Online Paid',
+      claimed: false,
+      customerInfo: { fullName: 'Pedro Reyes', email: 'pedro@ctu.edu.ph', schoolID: '1324569' },
+      productInfo: { productName: 'SSG Lanyard', size: 'Regular', color: 'Maroon', totalPrice: 100 },
+      paymentInfo: { paymentMethod: 'Online', referenceNumber: 'GCASH-9922' },
+    },
+  ];
+
+  const prodOpts = extractOrderProductOptions(sampleOrders);
+  check(
+    'extractOrderProductOptions groups product names case-insensitively with accurate counts',
+    prodOpts.length === 2 &&
+      prodOpts[0].key === 'ctu uniform' &&
+      prodOpts[0].count === 2 &&
+      prodOpts[1].key === 'ssg lanyard' &&
+      prodOpts[1].count === 1,
+    JSON.stringify(prodOpts)
+  );
+
+  const byProduct = filterOrdersList(sampleOrders, { productFilter: 'ctu uniform' });
+  const byProductAndStatus = filterOrdersList(sampleOrders, {
+    productFilter: 'ctu uniform',
+    statusFilter: 'Pending',
+  });
+  const bySearchProduct = filterOrdersList(sampleOrders, { searchQuery: 'lanyard' });
+  const bySearchSize = filterOrdersList(sampleOrders, { searchQuery: 'large' });
+  const bySearchRef = filterOrdersList(sampleOrders, { searchQuery: 'GCASH-8811' });
+
+  check(
+    'filterOrdersList filters accurately by product dropdown, combined status+product, and product/size/ref search',
+    byProduct.length === 2 &&
+      byProductAndStatus.length === 1 &&
+      byProductAndStatus[0].orderId === 'ORD-DB-0002' &&
+      bySearchProduct.length === 1 &&
+      bySearchProduct[0].orderId === 'ORD-DB-0003' &&
+      bySearchSize.length === 1 &&
+      bySearchSize[0].orderId === 'ORD-DB-0001' &&
+      bySearchRef.length === 1 &&
+      bySearchRef[0].orderId === 'ORD-DB-0002',
+    JSON.stringify({
+      byProduct: byProduct.map((o) => o.orderId),
+      byProductAndStatus: byProductAndStatus.map((o) => o.orderId),
+      bySearchProduct: bySearchProduct.map((o) => o.orderId),
+      bySearchSize: bySearchSize.map((o) => o.orderId),
+      bySearchRef: bySearchRef.map((o) => o.orderId),
+    })
   );
 }
 

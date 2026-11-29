@@ -209,6 +209,18 @@ export const buildPlaceholderCollectionInput = ({
   };
 };
 
+export const RELEASE_METHODS = {
+  CASH: 'cash',
+  GCASH: 'gcash',
+  BANK_TRANSFER: 'bank_transfer',
+};
+
+export const RELEASE_METHOD_LABELS = {
+  cash: 'Cash Handover (In Person)',
+  gcash: 'GCash / E-Wallet',
+  bank_transfer: 'Bank Transfer',
+};
+
 /**
  * Validate and shape a Death Aid / TechnoCare release record to a specific beneficiary.
  * Enforces mandatory photo evidence of handover.
@@ -238,10 +250,22 @@ export const buildBeneficiaryRelease = (beneficiary, input, officer) => {
     throw new Error('Attach photo evidence of the Death Aid handover before releasing.');
   }
 
+  const rawMethod = text(input?.releaseMethod).toLowerCase();
+  const releaseMethod = Object.values(RELEASE_METHODS).includes(rawMethod)
+    ? rawMethod
+    : RELEASE_METHODS.CASH;
+
+  const rawReleaseDate = text(input?.releaseDate);
+  const releaseDate = rawReleaseDate || new Date().toISOString().slice(0, 10);
+
   return {
     status: 'released',
     recipientName,
     recipientRelationship: text(input?.recipientRelationship) || 'Beneficiary',
+    recipientContactOrId: text(input?.recipientContactOrId),
+    releaseMethod,
+    releaseReferenceNo: text(input?.releaseReferenceNo),
+    releaseDate,
     releasedAmount: Math.round(releasedAmount * 100) / 100,
     releasePhotoDataUrl: photo,
     releasePhotoDriveLink: text(input?.releasePhotoDriveLink),
@@ -255,7 +279,7 @@ export const buildBeneficiaryRelease = (beneficiary, input, officer) => {
 
 /**
  * Aggregate collections for a single beneficiary case so officers see confirmed
- * funds ready for release vs pending/discrepancy filings.
+ * funds ready for release vs pending/discrepancy filings, plus per-section breakdown.
  */
 export const computeBeneficiaryCollectionSummary = (collections = [], beneficiaryCaseId) => {
   const result = {
@@ -266,6 +290,7 @@ export const computeBeneficiaryCollectionSummary = (collections = [], beneficiar
     discrepancyAmount: 0,
     discrepancyCount: 0,
     placeholderSectionCount: 0,
+    contributingSections: [],
   };
 
   if (!beneficiaryCaseId || !Array.isArray(collections)) return result;
@@ -279,8 +304,17 @@ export const computeBeneficiaryCollectionSummary = (collections = [], beneficiar
     }
 
     if (c.status === DEATH_AID_COLLECTION_STATUS.CONFIRMED) {
+      const received = Number(c.amountReceived ?? c.collectedAmount ?? 0);
       result.confirmedCount += 1;
-      result.confirmedAmount += Number(c.amountReceived ?? c.collectedAmount ?? 0);
+      result.confirmedAmount += received;
+      result.contributingSections.push({
+        collectionId: c.collectionId || c.id || '',
+        section: c.section || 'Unspecified Section',
+        program: c.program || '',
+        amount: Math.round(received * 100) / 100,
+        status: c.status,
+        isPlaceholderSection: Boolean(c.isPlaceholderSection),
+      });
     } else if (c.status === DEATH_AID_COLLECTION_STATUS.FOR_VERIFICATION) {
       result.pendingCount += 1;
       result.pendingAmount += Number(c.collectedAmount ?? 0);
@@ -293,5 +327,69 @@ export const computeBeneficiaryCollectionSummary = (collections = [], beneficiar
   result.confirmedAmount = Math.round(result.confirmedAmount * 100) / 100;
   result.pendingAmount = Math.round(result.pendingAmount * 100) / 100;
   result.discrepancyAmount = Math.round(result.discrepancyAmount * 100) / 100;
+  result.contributingSections.sort((a, b) => a.section.localeCompare(b.section));
   return result;
+};
+
+/**
+ * Computes dashboard metrics and enriched case lists for the TechnoCares Fund Release Hub.
+ */
+export const computeFundReleaseDashboardMetrics = (cases = [], collections = []) => {
+  const readyCases = [];
+  const releasedCases = [];
+  let totalReadyAmount = 0;
+  let totalDistributedAmount = 0;
+  let totalPendingAmount = 0;
+
+  for (const item of Array.isArray(cases) ? cases : []) {
+    if (!item?.beneficiaryId) continue;
+    const summary = computeBeneficiaryCollectionSummary(collections, item.beneficiaryId);
+    const enriched = { ...item, summary };
+
+    if (item.status === 'released') {
+      releasedCases.push(enriched);
+      totalDistributedAmount += Number(item.releasedAmount || 0);
+    } else {
+      readyCases.push(enriched);
+      totalReadyAmount += summary.confirmedAmount;
+      totalPendingAmount += summary.pendingAmount;
+    }
+  }
+
+  return {
+    readyCases,
+    releasedCases,
+    readyCount: readyCases.length,
+    releasedCount: releasedCases.length,
+    readyWithFundsCount: readyCases.filter((c) => c.summary.confirmedAmount > 0).length,
+    totalReadyAmount: Math.round(totalReadyAmount * 100) / 100,
+    totalDistributedAmount: Math.round(totalDistributedAmount * 100) / 100,
+    totalPendingAmount: Math.round(totalPendingAmount * 100) / 100,
+  };
+};
+
+/**
+ * Validates whether a Death Aid / TechnoCare beneficiary case can be safely deleted
+ * (e.g., mis-input or duplicate entry). Blocks deletion if funds were already released
+ * or if any non-denied section collections are linked to the case.
+ */
+export const canDeleteBeneficiaryCase = (beneficiary, collections = []) => {
+  if (!beneficiary?.beneficiaryId) {
+    return { allowed: false, reason: 'Invalid beneficiary case.' };
+  }
+  if (beneficiary.status === 'released') {
+    return {
+      allowed: false,
+      reason: 'Cannot delete a beneficiary case whose funds have already been released.',
+    };
+  }
+  const summary = computeBeneficiaryCollectionSummary(collections, beneficiary.beneficiaryId);
+  const activeCount = summary.confirmedCount + summary.pendingCount + summary.discrepancyCount;
+  if (activeCount > 0) {
+    return {
+      allowed: false,
+      reason: `Cannot delete this beneficiary because ${activeCount} active section collection(s) are linked to it. Deny/void erroneous filings first or close the case instead.`,
+    };
+  }
+  return { allowed: true, reason: '' };
 };

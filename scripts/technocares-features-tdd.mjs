@@ -223,6 +223,10 @@ async function runSlice1PureHelpers() {
     {
       recipientName: 'Juan Dela Cruz',
       recipientRelationship: 'Beneficiary Student',
+      recipientContactOrId: '2024-10842',
+      releaseMethod: 'gcash',
+      releaseReferenceNo: 'TC-REL-001',
+      releaseDate: '2026-11-29',
       releasedAmount: 3500,
       releasePhotoDataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
       releaseNotes: 'Handed over at SSG Office',
@@ -231,9 +235,13 @@ async function runSlice1PureHelpers() {
     officer
   );
   check(
-    'buildBeneficiaryRelease returns valid released payload with photo evidence and officer metadata',
+    'buildBeneficiaryRelease returns valid released payload with photo evidence, distribution method, ref #, and officer metadata',
     validRelease.status === 'released' &&
     validRelease.recipientName === 'Juan Dela Cruz' &&
+    validRelease.recipientContactOrId === '2024-10842' &&
+    validRelease.releaseMethod === 'gcash' &&
+    validRelease.releaseReferenceNo === 'TC-REL-001' &&
+    validRelease.releaseDate === '2026-11-29' &&
     validRelease.releasedAmount === 3500 &&
     validRelease.releasePhotoDataUrl.startsWith('data:image/') &&
     validRelease.releasedByUid === 'off-1' &&
@@ -270,13 +278,59 @@ async function runSlice1PureHelpers() {
     'BEN-1'
   );
   check(
-    'computeBeneficiaryCollectionSummary sums confirmed (₱800, 2 sections), pending (₱200, 1), excludes denied & other cases',
+    'computeBeneficiaryCollectionSummary sums confirmed (₱800, 2 sections), pending (₱200, 1), excludes denied & other cases, and exposes contributingSections',
     summary.confirmedAmount === 800 &&
     summary.confirmedCount === 2 &&
     summary.pendingAmount === 200 &&
     summary.pendingCount === 1 &&
-    summary.placeholderSectionCount === 1,
+    summary.placeholderSectionCount === 1 &&
+    Array.isArray(summary.contributingSections) &&
+    summary.contributingSections.length === 2,
     JSON.stringify(summary)
+  );
+
+  // 1F-2: Fund Release dashboard metrics aggregation
+  const releaseDashboard = helpers.computeFundReleaseDashboardMetrics(
+    [
+      { beneficiaryId: 'BEN-1', studentName: 'Juan', status: 'open' },
+      { beneficiaryId: 'BEN-2', studentName: 'Maria', status: 'released', releasedAmount: 777, recipientName: 'Maria' },
+    ],
+    [
+      { beneficiaryCaseId: 'BEN-1', section: 'BSIT - 3A', status: 'confirmed', collectedAmount: 500, amountReceived: 500 },
+      { beneficiaryCaseId: 'BEN-1', section: 'BSED - 2A', status: 'for_verification', collectedAmount: 200 },
+      { beneficiaryCaseId: 'BEN-2', section: 'BSHM - 1A', status: 'confirmed', collectedAmount: 777, amountReceived: 777 },
+    ]
+  );
+  check(
+    'computeFundReleaseDashboardMetrics separates ready vs distributed cases and sums ready/distributed/pending totals accurately',
+    releaseDashboard.readyCount === 1 &&
+    releaseDashboard.releasedCount === 1 &&
+    releaseDashboard.readyWithFundsCount === 1 &&
+    releaseDashboard.totalReadyAmount === 500 &&
+    releaseDashboard.totalDistributedAmount === 777 &&
+    releaseDashboard.totalPendingAmount === 200,
+    JSON.stringify(releaseDashboard)
+  );
+
+  // 1F-3: Safe Beneficiary Deletion validation (mis-input cases)
+  const delEmptyOpen = helpers.canDeleteBeneficiaryCase(
+    { beneficiaryId: 'BEN-EMPTY', status: 'open' },
+    [{ beneficiaryCaseId: 'BEN-EMPTY', status: 'denied', collectedAmount: 100 }]
+  );
+  const delWithActive = helpers.canDeleteBeneficiaryCase(
+    { beneficiaryId: 'BEN-ACTIVE', status: 'open' },
+    [{ beneficiaryCaseId: 'BEN-ACTIVE', status: 'confirmed', collectedAmount: 500 }]
+  );
+  const delReleased = helpers.canDeleteBeneficiaryCase(
+    { beneficiaryId: 'BEN-REL', status: 'released' },
+    []
+  );
+  check(
+    'canDeleteBeneficiaryCase allows deleting unreleased cases with 0 active collections (even if denied filings exist) and blocks active/released cases',
+    delEmptyOpen.allowed === true &&
+    delWithActive.allowed === false &&
+    delReleased.allowed === false,
+    JSON.stringify({ delEmptyOpen, delWithActive, delReleased })
   );
 
   // 1G: Direct Amount Collected reverse-calculation & Multi-Beneficiary Auto-Split
@@ -757,6 +811,58 @@ async function runSlice2FirestoreRules() {
     if (memberBlockedDirectAmount) {
       check('Member is BLOCKED from using officer-only entryMode="amount" bypass', true);
     }
+
+    // 2L: Officer CAN delete an unreleased mis-input beneficiary case, CANNOT delete a released case,
+    //     and a regular Member CANNOT delete any beneficiary case.
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().collection('deathAidBeneficiaries').doc('BEN-MISINPUT').set({
+        beneficiaryId: 'BEN-MISINPUT',
+        aidType: 'technocare',
+        studentName: 'Typo Student',
+        affectedPersonName: 'Typo Student',
+        memoPhotoDataUrl: 'data:image/jpeg;base64,MEMO_TYPO',
+        status: 'open',
+      });
+    });
+
+    let memberBlockedDeleteBen = false;
+    try {
+      await assertFails(
+        mayorDb.collection('deathAidBeneficiaries').doc('BEN-MISINPUT').delete()
+      );
+      memberBlockedDeleteBen = true;
+    } catch (err) {
+      check('Member is BLOCKED from deleting any beneficiary case', false, err.message);
+    }
+    if (memberBlockedDeleteBen) {
+      check('Member is BLOCKED from deleting any beneficiary case', true);
+    }
+
+    let officerDeletedMisinputBen = false;
+    try {
+      await assertSucceeds(
+        finDb.collection('deathAidBeneficiaries').doc('BEN-MISINPUT').delete()
+      );
+      officerDeletedMisinputBen = true;
+    } catch (err) {
+      check('Officer CAN delete an unreleased mis-input beneficiary case', false, err.message);
+    }
+    if (officerDeletedMisinputBen) {
+      check('Officer CAN delete an unreleased mis-input beneficiary case', true);
+    }
+
+    let officerBlockedDeleteReleasedBen = false;
+    try {
+      await assertFails(
+        finDb.collection('deathAidBeneficiaries').doc('BEN-2026-0001').delete()
+      );
+      officerBlockedDeleteReleasedBen = true;
+    } catch (err) {
+      check('Non-admin officer is BLOCKED from deleting an already-released beneficiary case', false, err.message);
+    }
+    if (officerBlockedDeleteReleasedBen) {
+      check('Non-admin officer is BLOCKED from deleting an already-released beneficiary case', true);
+    }
   } finally {
     await testEnv.cleanup();
     await emu.stop();
@@ -783,10 +889,21 @@ function runSlice3UiContracts() {
   );
 
   check(
-    'DeathAidBeneficiaries.jsx wires releaseBeneficiaryAid with mandatory photo evidence and createPortal lightbox/modal',
+    'DeathAidBeneficiaries.jsx wires releaseBeneficiaryAid, deleteBeneficiaryCase, FundReleaseView, ReleaseReceiptModal, DeleteBeneficiaryModal, mandatory photo evidence, and createPortal modals',
     beneficiariesSrc.includes('releaseBeneficiaryAid') &&
+    beneficiariesSrc.includes('deleteBeneficiaryCase') &&
     beneficiariesSrc.includes('releasePhotoDataUrl') &&
+    beneficiariesSrc.includes('export function FundReleaseView') &&
+    beneficiariesSrc.includes('export function ReleaseReceiptModal') &&
+    beneficiariesSrc.includes('export function DeleteBeneficiaryModal') &&
     beneficiariesSrc.includes('createPortal(')
+  );
+
+  check(
+    'DeathAid.jsx exposes dedicated Fund Release tab and displays released beneficiary amounts in Audit Trail',
+    deathAidSrc.includes("id: 'release'") &&
+    deathAidSrc.includes('<FundReleaseView') &&
+    deathAidSrc.includes("a.action === 'beneficiary_aid_released'")
   );
 
   check(

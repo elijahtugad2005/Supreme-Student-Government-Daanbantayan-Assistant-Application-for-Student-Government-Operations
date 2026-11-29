@@ -8,6 +8,7 @@ import IgpProjectManager from './IgpProjectManager.jsx';
 import FinanceReportExportPanel from './FinanceReportExportPanel.jsx';
 import FinanceGuideModal from './FinanceGuideModal.jsx';
 import usePermissions from '../../hooks/usePermissions.js';
+import { FEATURE_FLAGS } from '../../utils/featureFlags.js';
 import { 
   BarChart3, 
   ShieldAlert, 
@@ -140,7 +141,10 @@ const FinanceDashboard = () => {
 
         {activeTab === 'igp' && (
           <section className={styles.tabPane} key="igp">
-            <IgpProjectManager roleMode="full" onNavigateToMap={handleNavigateToMap} />
+            <IgpProjectManager
+              roleMode="full"
+              onNavigateToMap={FEATURE_FLAGS.CAMPUS_MAP_ENABLED ? handleNavigateToMap : null}
+            />
           </section>
         )}
 

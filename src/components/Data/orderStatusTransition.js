@@ -66,6 +66,92 @@ export function computeOrderStatistics(orders = []) {
   };
 }
 
+/**
+ * Extracts distinct, case-insensitively grouped product filter options from orders,
+ * sorted alphabetically with order counts.
+ */
+export function extractOrderProductOptions(orders = []) {
+  if (!Array.isArray(orders) || orders.length === 0) return [];
+  const byKey = new Map();
+
+  for (const order of orders) {
+    if (!order || typeof order !== 'object') continue;
+    const rawName = String(order.productInfo?.productName ?? order.productName ?? '').trim();
+    if (!rawName || rawName.toUpperCase() === 'N/A') continue;
+    const key = rawName.toLowerCase();
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      byKey.set(key, { key, label: rawName, count: 1 });
+    }
+  }
+
+  return Array.from(byKey.values()).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/**
+ * Filters orders by status, payment method, product, and multi-field search query
+ * (Order ID, student name/email/school ID, product name/size/color, payment reference).
+ */
+export function filterOrdersList(
+  orders = [],
+  { statusFilter = 'All', paymentFilter = 'All', productFilter = 'All', searchQuery = '' } = {}
+) {
+  if (!Array.isArray(orders) || orders.length === 0) return [];
+  let result = orders;
+
+  if (statusFilter && statusFilter !== 'All') {
+    result = result.filter((order) => {
+      const rawStatus = normalizeOrderStatusUpper(order.orderStatus);
+      const isClaimed = order.claimed === true || rawStatus === 'CLAIMED' || rawStatus === 'COMPLETED';
+      const isOnlinePaid = !isClaimed && (rawStatus === 'ONLINE PAID' || rawStatus === 'PAID');
+      const isReturned = rawStatus === 'RETURNED';
+      const isCancelled = rawStatus === 'CANCELLED';
+      const isPending = !isClaimed && !isOnlinePaid && !isReturned && !isCancelled;
+
+      if (statusFilter === 'Claimed') return isClaimed;
+      if (statusFilter === 'Completed') return rawStatus === 'COMPLETED' || isClaimed;
+      if (statusFilter === 'Online Paid' || statusFilter === 'Paid') return isOnlinePaid;
+      if (statusFilter === 'Pending') return isPending;
+      if (statusFilter === 'Returned') return isReturned;
+      if (statusFilter === 'Cancelled') return isCancelled;
+      if (statusFilter === 'Unclaimed') return !isClaimed && !isCancelled && !isReturned;
+      return String(order.orderStatus ?? '') === statusFilter;
+    });
+  }
+
+  if (paymentFilter && paymentFilter !== 'All') {
+    result = result.filter((order) => order.paymentInfo?.paymentMethod === paymentFilter);
+  }
+
+  if (productFilter && productFilter !== 'All') {
+    const targetProductKey = String(productFilter).trim().toLowerCase();
+    result = result.filter((order) => {
+      const orderProd = String(order.productInfo?.productName ?? order.productName ?? '')
+        .trim()
+        .toLowerCase();
+      return orderProd === targetProductKey;
+    });
+  }
+
+  const trimmedQuery = String(searchQuery ?? '').trim().toLowerCase();
+  if (trimmedQuery) {
+    result = result.filter((order) =>
+      String(order.orderId ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.customerInfo?.fullName ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.customerInfo?.email ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.customerInfo?.schoolID ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.productInfo?.productName ?? order.productName ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.productInfo?.size ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.productInfo?.color ?? '').toLowerCase().includes(trimmedQuery) ||
+      String(order.paymentInfo?.referenceNumber ?? '').toLowerCase().includes(trimmedQuery)
+    );
+  }
+
+  return result;
+}
+
 export async function executeOrderStatusUpdate({ docId, newStatus, order, deps }) {
   const {
     currentUser,

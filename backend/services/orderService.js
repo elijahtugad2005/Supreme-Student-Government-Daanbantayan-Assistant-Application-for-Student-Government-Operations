@@ -110,7 +110,7 @@ async function generateSequentialOrderId(db) {
             .get();
           if (!latestSnap.empty) {
             const lastId = String(latestSnap.docs[0].data()?.orderId || '');
-            const m = lastId.match(/^ORD-DB-(\d+)$/);
+            const m = lastId.match(/^(?:SSGDB|ORD-DB)-(\d+)$/i);
             if (m) current = parseInt(m[1], 10) || 0;
           }
         }
@@ -118,12 +118,12 @@ async function generateSequentialOrderId(db) {
         tx.set(counterRef, { lastOrderNumber: next, updatedAt: new Date().toISOString() }, { merge: true });
         return next;
       });
-      return `ORD-DB-${String(nextNum).padStart(4, '0')}`;
+      return `SSGDB-${String(nextNum).padStart(3, '0')}`;
     }
   } catch (err) {
     console.warn('[OrderService] Counter transaction fallback:', err.message);
   }
-  return `ORD-DB-${Date.now()}`;
+  return `SSGDB-${Date.now()}`;
 }
 
 async function findCatalogProduct(db, productId) {

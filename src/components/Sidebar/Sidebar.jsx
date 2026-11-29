@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext/AuthContext.jsx';
 import { useTheme } from '../../contexts/ThemeContext';
 import usePermissions from '../../hooks/usePermissions.js';
+import { FEATURE_FLAGS } from '../../utils/featureFlags.js';
 import SettingsModal from '../Settings/SettingsModal.jsx';
 import styles from './Sidebar.module.css';
 // Professional icon imports from react-icons
@@ -58,8 +59,12 @@ const NAV_ITEMS = [
   { to: "/announcement", text: "Announcements", icon: HiSpeakerphone, roles: ['admin', 'superadmin', 'president', 'vice_president', 'general_secretary', ...ALL_SECRETARY_ROLES, ...ALL_LEGISLATIVE_ROLES, 'creatives', 'governor', 'adviser'], permissions: ['canSendNotifications'] },
   { to: "/documents", text: "Documents", icon: HiFolder, roles: ['admin', 'president', 'vice_president', ...ALL_SECRETARY_ROLES, ...ALL_FINANCE_ROLES, ...ALL_LEGISLATIVE_ROLES], permissions: ['canExportData'] },
 
-  // Campus Interactive 2D Eagle-Eye Sky Map — Open to all
-  { to: "/campus-map", text: "Campus Map (Experimental)", icon: HiLocationMarker, roles: ['public', ...ALL_EXECUTIVE_ROLES, ...ALL_SECRETARY_ROLES, ...ALL_FINANCE_ROLES, ...ALL_LEGISLATIVE_ROLES, 'creatives', 'governor', 'member', 'guest'], publicAccess: true }
+  // Campus Interactive 2D Eagle-Eye Sky Map — Standby when CAMPUS_MAP_ENABLED is false
+  ...(FEATURE_FLAGS.CAMPUS_MAP_ENABLED
+    ? [
+        { to: "/campus-map", text: "Campus Map (Experimental)", icon: HiLocationMarker, roles: ['public', ...ALL_EXECUTIVE_ROLES, ...ALL_SECRETARY_ROLES, ...ALL_FINANCE_ROLES, ...ALL_LEGISLATIVE_ROLES, 'creatives', 'governor', 'member', 'guest'], publicAccess: true }
+      ]
+    : [])
 ];
 
 function Sidebar({ isOpen, toggleSidebar }) {

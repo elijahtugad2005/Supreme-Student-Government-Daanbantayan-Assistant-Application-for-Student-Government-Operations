@@ -145,7 +145,7 @@ function TrackOrder() {
             <input
               type="text"
               className={styles.searchInput}
-              placeholder="Order ID (e.g., ORD-DB-0001)"
+              placeholder="Order ID (e.g., SSGDB-001)"
               value={orderIdInput}
               onChange={(e) => setOrderIdInput(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
