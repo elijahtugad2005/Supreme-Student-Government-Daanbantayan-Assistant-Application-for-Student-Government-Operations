@@ -258,9 +258,17 @@ const classifiedNotFound = driveSync.classifyDriveError({
   message: 'File not found: 1AbC',
 });
 check(
-  'classifyDriveError() maps 404 to GOOGLE_DRIVE_FOLDER_ID sharing fix hint',
-  /GOOGLE_DRIVE_FOLDER_ID/i.test(classifiedNotFound.hint) && /share/i.test(classifiedNotFound.hint),
+  'classifyDriveError() maps 404 to drive.file scope & GOOGLE_DRIVE_FOLDER_ID fix hint',
+  /GOOGLE_DRIVE_FOLDER_ID/i.test(classifiedNotFound.hint) && /drive\.file/i.test(classifiedNotFound.hint),
   JSON.stringify(classifiedNotFound)
+);
+
+check(
+  'normalizeDriveFolderId() extracts bare folder ID from full Drive URL, query params, or quotes',
+  driveSync.normalizeDriveFolderId('https://drive.google.com/drive/folders/1AbC_XyZ-987?usp=sharing') === '1AbC_XyZ-987' &&
+    driveSync.normalizeDriveFolderId('"1AbC_XyZ-987"') === '1AbC_XyZ-987' &&
+    driveSync.normalizeDriveFolderId('  1AbC_XyZ-987?usp=drive_link  ') === '1AbC_XyZ-987',
+  String(driveSync.normalizeDriveFolderId('https://drive.google.com/drive/folders/1AbC_XyZ-987?usp=sharing'))
 );
 
 console.log('\n=== Results Summary ===');

@@ -115,9 +115,25 @@ function getDrive() {
   return driveClient;
 }
 
+/**
+ * Extract a bare Google Drive folder ID if a full Drive URL, query string, or quotes were pasted into env.
+ */
+function normalizeDriveFolderId(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+  if (!trimmed) return null;
+  const urlMatch = trimmed.match(/\/folders\/([A-Za-z0-9_-]+)/i);
+  if (urlMatch?.[1]) return urlMatch[1];
+  const idParamMatch = trimmed.match(/[?&]id=([A-Za-z0-9_-]+)/i);
+  if (idParamMatch?.[1]) return idParamMatch[1];
+  // Strip stray query params if user pasted "<id>?usp=sharing"
+  return trimmed.split(/[?#]/)[0].trim() || null;
+}
+
 /** Configured parent folder id, or find/create the app-owned archive folder. */
 async function getRootFolderId() {
-  if (process.env.GOOGLE_DRIVE_FOLDER_ID) return process.env.GOOGLE_DRIVE_FOLDER_ID;
+  const configuredId = normalizeDriveFolderId(process.env.GOOGLE_DRIVE_FOLDER_ID);
+  if (configuredId) return configuredId;
   if (resolvedFolderId) return resolvedFolderId;
 
   const drive = getDrive();
@@ -351,7 +367,7 @@ function classifyDriveError(err) {
       'Service Accounts have 0 GB personal My Drive quota. Use a Google Shared Drive folder or switch Render to Option A (GOOGLE_DRIVE_OAUTH_CLIENT_ID + SECRET + REFRESH_TOKEN).';
   } else if (code === 404 || lower.includes('file not found') || lower.includes('notfound')) {
     hint =
-      'GOOGLE_DRIVE_FOLDER_ID was not found or is NOT shared with the authenticated Google account / Service Account email. Share the folder as Editor or verify GOOGLE_DRIVE_FOLDER_ID.';
+      'GOOGLE_DRIVE_FOLDER_ID returned 404. In OAuth (drive.file) mode, Google Drive ONLY lets this app see folders it created itself (manually-created Drive folders return 404 even if you own them). Fix: (1) remove GOOGLE_DRIVE_FOLDER_ID on Render so it auto-finds the app-created "SSG Document Archive" folder, OR (2) copy the exact app-created folder ID from your working local backend/.env (bare ID, no extra URL/spaces), OR (3) verify Render uses the exact same OAuth Client ID + Refresh Token as localhost.';
   } else if (
     code === 403 ||
     lower.includes('insufficientpermissions') ||
@@ -536,6 +552,7 @@ module.exports = {
   getNamedSubfolderId,
   buildFolderUrl,
   getFolderLinks,
+  normalizeDriveFolderId,
   classifyDriveError,
   getDebugConfigSummary,
   diagnoseConnection,
