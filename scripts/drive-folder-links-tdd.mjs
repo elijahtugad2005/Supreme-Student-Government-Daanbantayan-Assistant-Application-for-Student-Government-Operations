@@ -475,11 +475,77 @@ await esbuild({
   ],
 });
 
-const { driveStore } = await import(`file:///${outDriveStore.replace(/\\/g, '/')}?t=${Date.now()}`);
+const { driveStore, resolveStaticDriveFolderEntry } = await import(
+  `file:///${outDriveStore.replace(/\\/g, '/')}?t=${Date.now()}`
+);
 check(
-  'driveStore exports getFolders and getFolderUrl',
-  typeof driveStore.getFolders === 'function' && typeof driveStore.getFolderUrl === 'function',
-  `getFolders=${typeof driveStore.getFolders}, getFolderUrl=${typeof driveStore.getFolderUrl}`
+  'driveStore exports getFolders, getFolderUrl, and getConfiguredFolder',
+  typeof driveStore.getFolders === 'function' &&
+    typeof driveStore.getFolderUrl === 'function' &&
+    typeof driveStore.getConfiguredFolder === 'function' &&
+    typeof resolveStaticDriveFolderEntry === 'function',
+  `getFolders=${typeof driveStore.getFolders}, getFolderUrl=${typeof driveStore.getFolderUrl}, getConfiguredFolder=${typeof driveStore.getConfiguredFolder}`
+);
+
+// Permanent env-configured Drive folder normalization & safety checks
+const fromId = resolveStaticDriveFolderEntry('1AbCdEfGhIjKlMnOpQrStUvWxYz012345', 'Documents');
+check(
+  'resolveStaticDriveFolderEntry() builds canonical Google Drive folder URL from raw folder ID',
+  fromId?.id === '1AbCdEfGhIjKlMnOpQrStUvWxYz012345' &&
+    fromId?.url === 'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345',
+  JSON.stringify(fromId)
+);
+const fromUrl = resolveStaticDriveFolderEntry('https://drive.google.com/drive/folders/1XyZ9876543210_abc?usp=sharing', 'Documents');
+check(
+  'resolveStaticDriveFolderEntry() accepts full Google Drive folder URL and extracts ID',
+  fromUrl?.id === '1XyZ9876543210_abc' &&
+    fromUrl?.url === 'https://drive.google.com/drive/folders/1XyZ9876543210_abc?usp=sharing',
+  JSON.stringify(fromUrl)
+);
+check(
+  'resolveStaticDriveFolderEntry() rejects placeholders and non-Drive URLs',
+  resolveStaticDriveFolderEntry('your_google_drive_folder_id_here', 'Documents') === null &&
+    resolveStaticDriveFolderEntry('https://evil.example/drive/folders/123456789012', 'Documents') === null &&
+    resolveStaticDriveFolderEntry('javascript:alert(1)', 'Documents') === null
+);
+
+// Verify driveStore.getConfiguredFolder('documents') reads VITE_GOOGLE_DRIVE_FOLDER_ID when configured
+const outDriveStoreEnv = path.join(tmpDir, 'tdd-drive-store-env.mjs');
+await esbuild({
+  entryPoints: [path.join(ROOT, 'src/services/fileStore/driveStore.js')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  define: {
+    'import.meta.env': JSON.stringify({
+      VITE_MONGODB_BACKEND_URL: 'https://api.example.test',
+      VITE_GOOGLE_DRIVE_FOLDER_ID: '1EnvRootFolderId123456',
+      VITE_GOOGLE_DRIVE_DOCUMENTS_FOLDER_ID: '1EnvDocsFolderId987654',
+    }),
+  },
+  outfile: outDriveStoreEnv,
+  plugins: [
+    {
+      name: 'mock-fb-drive-env',
+      setup(b) {
+        b.onResolve({ filter: /firebaseConfig/ }, () => ({ path: 'fb-drive-env', namespace: 'm' }));
+        b.onLoad({ filter: /.*/, namespace: 'm' }, () => ({
+          contents: 'export const auth = { currentUser: null };',
+          loader: 'js',
+        }));
+      },
+    },
+  ],
+});
+const { driveStore: envDriveStore } = await import(
+  `file:///${outDriveStoreEnv.replace(/\\/g, '/')}?t=${Date.now()}`
+);
+const envDocsFolder = envDriveStore.getConfiguredFolder('documents');
+check(
+  'driveStore.getConfiguredFolder("documents") resolves permanent env Drive folder synchronously',
+  envDocsFolder?.id === '1EnvDocsFolderId987654' &&
+    envDocsFolder?.url === 'https://drive.google.com/drive/folders/1EnvDocsFolderId987654',
+  JSON.stringify(envDocsFolder)
 );
 
 const origFetch = globalThis.fetch;
@@ -825,11 +891,12 @@ check(
   'FundGovernance missing openReceiptProof or Drive Receipts folder link'
 );
 check(
-  'DocumentDashboard.jsx fetches officer Documents Drive folder via driveStore.getFolders and exposes per-doc Drive button',
+  'DocumentDashboard.jsx fetches officer Documents Drive folder via driveStore.getFolders, falls back to permanent env folder, and exposes per-doc Drive button',
   /driveStore\s*\.\s*getFolders/.test(docUiSrc) &&
+    /driveStore\s*\.\s*getConfiguredFolder\s*\(\s*['"]documents['"]\s*\)/.test(docUiSrc) &&
     docUiSrc.includes('Documents Folder (Drive)') &&
     docUiSrc.includes('handleOpenInDrive'),
-  'DocumentDashboard missing Drive Documents folder link or per-doc Drive button'
+  'DocumentDashboard missing Drive Documents folder link, permanent env fallback, or per-doc Drive button'
 );
 
 console.log('\n=== Results Summary ===');

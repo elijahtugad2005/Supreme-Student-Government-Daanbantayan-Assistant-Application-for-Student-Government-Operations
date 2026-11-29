@@ -27,6 +27,62 @@ const authHeaders = async () => {
 const isSafeDriveUrl = (url) =>
   typeof url === 'string' && /^https:\/\/drive\.google\.com\//i.test(url.trim());
 
+const DRIVE_FOLDER_ID_PATTERN = /^[A-Za-z0-9_-]{10,128}$/;
+const PLACEHOLDER_ENV_PATTERN = /^(your_|replace_|example_|changeme|<)/i;
+
+/**
+ * Pure helper that normalizes a configured Google Drive folder ID or URL from
+ * Vite env variables into a safe `{ id, name, url }` folder entry.
+ * Rejects placeholders and non-Google-Drive URLs.
+ */
+export const resolveStaticDriveFolderEntry = (rawValue, defaultName = 'Documents') => {
+  if (typeof rawValue !== 'string') return null;
+  const trimmed = rawValue.trim();
+  if (!trimmed || PLACEHOLDER_ENV_PATTERN.test(trimmed)) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (!isSafeDriveUrl(trimmed)) return null;
+    const match = trimmed.match(/\/folders\/([A-Za-z0-9_-]+)/i);
+    return {
+      id: match?.[1] || null,
+      name: defaultName,
+      url: trimmed,
+    };
+  }
+
+  if (!DRIVE_FOLDER_ID_PATTERN.test(trimmed)) return null;
+  return {
+    id: trimmed,
+    name: defaultName,
+    url: `https://drive.google.com/drive/folders/${encodeURIComponent(trimmed)}`,
+  };
+};
+
+const getConfiguredStaticFolder = (type = 'documents') => {
+  const env = import.meta.env || {};
+  const isReceipts = type === 'receipts';
+  const defaultName = isReceipts ? 'Receipts' : 'Documents';
+  const candidates = isReceipts
+    ? [
+        env.VITE_GOOGLE_DRIVE_RECEIPTS_FOLDER_ID,
+        env.VITE_GOOGLE_DRIVE_RECEIPTS_FOLDER_URL,
+        env.VITE_GOOGLE_DRIVE_FOLDER_ID,
+        env.VITE_GOOGLE_DRIVE_FOLDER_URL,
+      ]
+    : [
+        env.VITE_GOOGLE_DRIVE_DOCUMENTS_FOLDER_ID,
+        env.VITE_GOOGLE_DRIVE_DOCUMENTS_FOLDER_URL,
+        env.VITE_GOOGLE_DRIVE_FOLDER_ID,
+        env.VITE_GOOGLE_DRIVE_FOLDER_URL,
+      ];
+
+  for (const candidate of candidates) {
+    const resolved = resolveStaticDriveFolderEntry(candidate, defaultName);
+    if (resolved) return resolved;
+  }
+  return null;
+};
+
 const sanitizeFolderEntry = (entry) => {
   if (!entry || !isSafeDriveUrl(entry.url)) return null;
   return {
@@ -45,6 +101,15 @@ export const driveStore = {
   /** Clear cached Google Drive folder links (e.g., on sign-out or manual refresh). */
   clearFolderCache() {
     folderCache = null;
+  },
+
+  /**
+   * Synchronously resolve the permanent Google Drive folder configured in Vite env
+   * (VITE_GOOGLE_DRIVE_DOCUMENTS_FOLDER_ID / VITE_GOOGLE_DRIVE_FOLDER_ID) so the
+   * folder shortcut stays visible even before the Render backend responds.
+   */
+  getConfiguredFolder(type = 'documents') {
+    return getConfiguredStaticFolder(type);
   },
 
   /**

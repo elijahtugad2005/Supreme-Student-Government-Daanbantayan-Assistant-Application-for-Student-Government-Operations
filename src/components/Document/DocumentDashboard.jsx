@@ -103,7 +103,9 @@ function DocumentDashboard() {
   const [deletingDocId, setDeletingDocId] = useState(null);
   const [openingDriveDocId, setOpeningDriveDocId] = useState(null);
   const [driveStatusById, setDriveStatusById] = useState({});
-  const [documentsDriveFolder, setDocumentsDriveFolder] = useState(null);
+  const [documentsDriveFolder, setDocumentsDriveFolder] = useState(() =>
+    driveStore.getConfiguredFolder('documents')
+  );
   const bannerTimerRef = useRef(null);
 
   // ── Detail / preview ──
@@ -186,10 +188,12 @@ function DocumentDashboard() {
     };
   }, [say]);
 
-  // Fetch officer Google Drive Documents folder link when Synced Storage is configured
+  // Keep the configured Google Drive Documents folder permanently visible from env,
+  // and upgrade to the backend-resolved Documents subfolder URL when Synced Storage responds.
   useEffect(() => {
+    const fallbackFolder = driveStore.getConfiguredFolder('documents');
     if (!currentUser || !isMongoMode) {
-      setDocumentsDriveFolder(null);
+      setDocumentsDriveFolder(fallbackFolder);
       return undefined;
     }
     let alive = true;
@@ -198,11 +202,11 @@ function DocumentDashboard() {
       .then((res) => {
         if (!alive) return;
         setDocumentsDriveFolder(
-          res?.enabled && res.documentsFolder?.url ? res.documentsFolder : null
+          res?.enabled && res.documentsFolder?.url ? res.documentsFolder : fallbackFolder
         );
       })
       .catch(() => {
-        if (alive) setDocumentsDriveFolder(null);
+        if (alive) setDocumentsDriveFolder(fallbackFolder);
       });
     return () => {
       alive = false;

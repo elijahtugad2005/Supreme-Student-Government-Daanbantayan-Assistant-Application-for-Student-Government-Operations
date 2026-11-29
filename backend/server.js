@@ -15,6 +15,7 @@ require('dotenv').config();
 // Initialize Firebase Admin first (must happen before routes load)
 const { initializeFirebaseAdmin } = require('./services/firebase-admin');
 const { getDatabase, closeConnection } = require('./services/mongodb');
+const driveSync = require('./services/driveSync');
 const { runStartupDiagnostics } = require('./utils/startupDiagnostics');
 const {
   verifyHandshakeToken,
@@ -75,6 +76,7 @@ app.use(cors({
 let firebaseInitialized = false;
 let firebaseInitError = null;
 let mongoConnectionStatus = 'checking';
+let driveConnectionStatus = 'checking';
 
 try {
   initializeFirebaseAdmin();
@@ -110,7 +112,8 @@ app.get('/health', (req, res) => {
     timestamp: new Date().toISOString(),
     services: {
       mongodb: mongoConnectionStatus,
-      firebase: firebaseInitialized ? 'initialized' : 'not_initialized'
+      firebase: firebaseInitialized ? 'initialized' : 'not_initialized',
+      driveSync: driveConnectionStatus,
     }
   });
 });
@@ -285,13 +288,17 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`🌐 Network access: http://${localIP}:${PORT}`);
   console.log(`   Share this URL with devices on the same WiFi network`);
 
-  // Print secret-safe env/API key deployment checklist and verify live MongoDB connectivity
+  // Print secret-safe env/API key deployment checklist and verify live MongoDB + Google Drive connectivity
   runStartupDiagnostics({
     firebaseInitialized,
     firebaseError: firebaseInitError,
     getDatabase,
+    driveSync,
     onMongoStatus: (status) => {
       mongoConnectionStatus = status;
+    },
+    onDriveStatus: (status) => {
+      driveConnectionStatus = status;
     },
   }).catch((err) => {
     console.warn('[DeployCheck] Startup diagnostics encountered an error:', err.message);

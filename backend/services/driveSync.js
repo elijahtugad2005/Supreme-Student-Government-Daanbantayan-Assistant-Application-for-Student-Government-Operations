@@ -323,6 +323,207 @@ async function getFolderLinks(scope = 'all') {
   return { enabled: true, documentsFolder, receiptsFolder };
 }
 
+/**
+ * Secret-safe Google Drive error classifier for Render / production debugging.
+ * Maps raw Google API / OAuth / Service Account errors to an actionable fix hint.
+ */
+function classifyDriveError(err) {
+  const code = err?.code || err?.status || err?.response?.status || null;
+  const apiError = err?.response?.data?.error;
+  const apiErrorDesc = err?.response?.data?.error_description || '';
+  const apiReason =
+    err?.errors?.[0]?.reason ||
+    err?.response?.data?.error?.errors?.[0]?.reason ||
+    (typeof apiError === 'string' ? apiError : apiError?.message) ||
+    '';
+  const rawMessage = [err?.message, apiReason, apiErrorDesc].filter(Boolean).join(' | ');
+  const lower = rawMessage.toLowerCase();
+
+  let hint = 'Verify Google Drive env vars on Render and ensure Google Drive API is enabled in Google Cloud Console.';
+  if (lower.includes('invalid_grant') || lower.includes('token has been expired or revoked')) {
+    hint =
+      'OAuth refresh token expired or was revoked (Google Cloud apps in "Testing" expire refresh tokens after 7 days). Re-run scripts/drive-oauth-token.js, publish OAuth consent screen to Production, and update GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN on Render.';
+  } else if (lower.includes('invalid_client') || lower.includes('unauthorized_client')) {
+    hint =
+      'OAuth Client ID / Client Secret mismatch. Verify GOOGLE_DRIVE_OAUTH_CLIENT_ID and GOOGLE_DRIVE_OAUTH_CLIENT_SECRET on Render match the credentials used to generate the refresh token.';
+  } else if (lower.includes('storagequotaexceeded')) {
+    hint =
+      'Service Accounts have 0 GB personal My Drive quota. Use a Google Shared Drive folder or switch Render to Option A (GOOGLE_DRIVE_OAUTH_CLIENT_ID + SECRET + REFRESH_TOKEN).';
+  } else if (code === 404 || lower.includes('file not found') || lower.includes('notfound')) {
+    hint =
+      'GOOGLE_DRIVE_FOLDER_ID was not found or is NOT shared with the authenticated Google account / Service Account email. Share the folder as Editor or verify GOOGLE_DRIVE_FOLDER_ID.';
+  } else if (
+    code === 403 ||
+    lower.includes('insufficientpermissions') ||
+    lower.includes('accessnotconfigured') ||
+    lower.includes('forbidden')
+  ) {
+    hint =
+      'Google Drive API permission denied or API disabled. Enable "Google Drive API" in Google Cloud Console and grant Editor access on GOOGLE_DRIVE_FOLDER_ID.';
+  } else if (code === 'ENOENT' || lower.includes('enoent') || lower.includes('no such file')) {
+    hint =
+      'GOOGLE_DRIVE_KEY_FILE path does not exist on Render (gitignored local files are not deployed). Replace it with GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON or Option A (OAuth).';
+  } else if (lower.includes('unexpected token') || lower.includes('json')) {
+    hint =
+      'GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON could not be parsed as JSON. Paste the complete service-account JSON as a single valid JSON string in Render.';
+  }
+
+  return {
+    code,
+    reason: apiReason || err?.message || 'Unknown Google Drive error',
+    hint,
+  };
+}
+
+/**
+ * Secret-safe summary of Google Drive env var presence (NEVER returns secret values).
+ */
+function getDebugConfigSummary(env = process.env) {
+  const has = (k) => typeof env[k] === 'string' && env[k].trim().length > 0;
+  const hasOAuthClientId = has('GOOGLE_DRIVE_OAUTH_CLIENT_ID');
+  const hasOAuthClientSecret = has('GOOGLE_DRIVE_OAUTH_CLIENT_SECRET');
+  const hasOAuthRefreshToken = has('GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN');
+  const hasServiceAccountJson = has('GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON');
+  const hasKeyFile = has('GOOGLE_DRIVE_KEY_FILE');
+  const hasFolderId = has('GOOGLE_DRIVE_FOLDER_ID');
+
+  const oauthComplete = hasOAuthClientId && hasOAuthClientSecret && hasOAuthRefreshToken;
+  const oauthPartial = !oauthComplete && (hasOAuthClientId || hasOAuthClientSecret || hasOAuthRefreshToken);
+
+  let serviceAccountJsonValid = null;
+  if (hasServiceAccountJson) {
+    try {
+      const parsed = JSON.parse(env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON);
+      serviceAccountJsonValid = Boolean(parsed && parsed.client_email && parsed.private_key);
+    } catch {
+      serviceAccountJsonValid = false;
+    }
+  }
+
+  let keyFileExists = null;
+  if (hasKeyFile) {
+    const resolved = resolveKeyFilePath(env.GOOGLE_DRIVE_KEY_FILE);
+    keyFileExists = Boolean(resolved && fs.existsSync(resolved));
+  }
+
+  const serviceAccountComplete = (hasServiceAccountJson || hasKeyFile) && hasFolderId;
+  const mode = oauthComplete ? 'oauth' : serviceAccountComplete ? 'service_account' : 'disabled';
+
+  const missingVars = [];
+  const warnings = [];
+
+  if (oauthPartial) {
+    if (!hasOAuthClientId) missingVars.push('GOOGLE_DRIVE_OAUTH_CLIENT_ID');
+    if (!hasOAuthClientSecret) missingVars.push('GOOGLE_DRIVE_OAUTH_CLIENT_SECRET');
+    if (!hasOAuthRefreshToken) missingVars.push('GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN');
+    warnings.push(
+      `Partial OAuth config detected — add missing Render env var(s): ${missingVars.join(', ')}`
+    );
+  }
+  if ((hasServiceAccountJson || hasKeyFile) && !hasFolderId) {
+    missingVars.push('GOOGLE_DRIVE_FOLDER_ID');
+    warnings.push('GOOGLE_DRIVE_FOLDER_ID is REQUIRED when using Service Account authentication.');
+  }
+  if (hasServiceAccountJson && serviceAccountJsonValid === false) {
+    warnings.push(
+      'GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON is invalid JSON or missing client_email/private_key.'
+    );
+  }
+  if (hasKeyFile && keyFileExists === false) {
+    warnings.push(
+      'GOOGLE_DRIVE_KEY_FILE points to a file that does NOT exist on this server. On Render, use GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON or Option A (OAuth).'
+    );
+  }
+  if (mode === 'oauth' && !hasFolderId) {
+    warnings.push(
+      'GOOGLE_DRIVE_FOLDER_ID is not set — set it on Render to pin your single shared Drive folder instead of auto-creating a new folder.'
+    );
+  }
+  if (mode === 'disabled' && missingVars.length === 0) {
+    missingVars.push(
+      'GOOGLE_DRIVE_OAUTH_CLIENT_ID',
+      'GOOGLE_DRIVE_OAUTH_CLIENT_SECRET',
+      'GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN',
+      'GOOGLE_DRIVE_FOLDER_ID'
+    );
+  }
+
+  return {
+    enabled: mode !== 'disabled',
+    mode,
+    oauth: {
+      complete: oauthComplete,
+      partial: oauthPartial,
+      GOOGLE_DRIVE_OAUTH_CLIENT_ID: hasOAuthClientId,
+      GOOGLE_DRIVE_OAUTH_CLIENT_SECRET: hasOAuthClientSecret,
+      GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN: hasOAuthRefreshToken,
+    },
+    serviceAccount: {
+      complete: serviceAccountComplete,
+      GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON: hasServiceAccountJson,
+      serviceAccountJsonValid,
+      GOOGLE_DRIVE_KEY_FILE: hasKeyFile,
+      keyFileExists,
+    },
+    folder: {
+      GOOGLE_DRIVE_FOLDER_ID: hasFolderId,
+      subfolderName: env.GOOGLE_DRIVE_SUBFOLDER_NAME || 'Documents',
+      receiptsSubfolderName: env.GOOGLE_DRIVE_RECEIPTS_SUBFOLDER_NAME || 'Receipts',
+    },
+    missingVars,
+    warnings,
+  };
+}
+
+/**
+ * Live non-destructive Google Drive connectivity probe for startup debugging.
+ * Never logs or returns secret values.
+ */
+async function diagnoseConnection() {
+  const mode = authMode();
+  if (!mode) {
+    const cfg = getDebugConfigSummary();
+    return {
+      ok: false,
+      status: 'disabled',
+      mode: 'disabled',
+      error: 'Google Drive Sync is disabled (missing credentials in Render environment)',
+      hint: cfg.warnings[0] || `Set ${cfg.missingVars.join(', ')} in Render Environment Variables.`,
+      missingVars: cfg.missingVars,
+    };
+  }
+
+  try {
+    const drive = getDrive();
+    const rootId = await getRootFolderId();
+    const rootMeta = await drive.files.get({
+      fileId: rootId,
+      fields: 'id, name, mimeType',
+      supportsAllDrives: true,
+    });
+    const docsSubfolderId = await getDocumentsSubfolderId();
+    return {
+      ok: true,
+      status: 'connected',
+      mode,
+      rootFolderName: rootMeta?.data?.name || DEFAULT_FOLDER_NAME,
+      documentsSubfolderResolved: Boolean(docsSubfolderId),
+      error: null,
+      hint: null,
+    };
+  } catch (err) {
+    const classified = classifyDriveError(err);
+    return {
+      ok: false,
+      status: 'error',
+      mode,
+      code: classified.code,
+      error: classified.reason,
+      hint: classified.hint,
+    };
+  }
+}
+
 module.exports = {
   isEnabled,
   authMode,
@@ -335,4 +536,7 @@ module.exports = {
   getNamedSubfolderId,
   buildFolderUrl,
   getFolderLinks,
+  classifyDriveError,
+  getDebugConfigSummary,
+  diagnoseConnection,
 };

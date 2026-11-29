@@ -65,15 +65,87 @@ function collectEnvDiagnostics(env = process.env, opts = {}) {
   const hasMayorsChatId = isSet(env, 'TELEGRAM_MAYORS_CHAT_ID', 'TELEGRAM_CTUDBALLMAYORS_CHANNELID');
   const telegramReady = hasTelegramToken && (hasFacultyChatId || hasMayorsChatId);
 
-  // 6. Google Drive Sync (optional mirror)
+  // 6. Google Drive Sync (detailed per-variable secret-safe breakdown)
+  const hasDriveOAuthClientId = isSet(env, 'GOOGLE_DRIVE_OAUTH_CLIENT_ID');
+  const hasDriveOAuthClientSecret = isSet(env, 'GOOGLE_DRIVE_OAUTH_CLIENT_SECRET');
+  const hasDriveOAuthRefreshToken = isSet(env, 'GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN');
   const hasDriveOAuth =
-    isSet(env, 'GOOGLE_DRIVE_OAUTH_CLIENT_ID') &&
-    isSet(env, 'GOOGLE_DRIVE_OAUTH_CLIENT_SECRET') &&
-    isSet(env, 'GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN');
+    hasDriveOAuthClientId && hasDriveOAuthClientSecret && hasDriveOAuthRefreshToken;
+  const hasDriveOAuthPartial =
+    !hasDriveOAuth &&
+    (hasDriveOAuthClientId || hasDriveOAuthClientSecret || hasDriveOAuthRefreshToken);
+
+  const hasDriveServiceAccountJson = isSet(env, 'GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON');
+  const hasDriveKeyFile = isSet(env, 'GOOGLE_DRIVE_KEY_FILE');
+  const hasDriveFolderId = isSet(env, 'GOOGLE_DRIVE_FOLDER_ID');
+
+  let driveServiceAccountJsonValid = null;
+  if (hasDriveServiceAccountJson) {
+    try {
+      const parsed = JSON.parse(env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON);
+      driveServiceAccountJsonValid = Boolean(parsed && parsed.client_email && parsed.private_key);
+    } catch {
+      driveServiceAccountJsonValid = false;
+    }
+  }
+
+  let driveKeyFileExists = null;
+  if (hasDriveKeyFile) {
+    const cleanedKeyPath = String(env.GOOGLE_DRIVE_KEY_FILE).trim().replace(/^[/\\]+/, '');
+    const candidates = [
+      env.GOOGLE_DRIVE_KEY_FILE.trim(),
+      path.resolve(__dirname, '..', '..', cleanedKeyPath),
+      path.resolve(__dirname, '..', cleanedKeyPath),
+      path.resolve(process.cwd(), cleanedKeyPath),
+    ];
+    driveKeyFileExists = candidates.some((p) => fs.existsSync(p));
+  }
+
   const hasDriveServiceAccount =
-    isSet(env, 'GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON', 'GOOGLE_DRIVE_KEY_FILE') &&
-    isSet(env, 'GOOGLE_DRIVE_FOLDER_ID');
-  const driveMode = hasDriveOAuth ? 'oauth' : hasDriveServiceAccount ? 'service_account' : 'disabled';
+    (hasDriveServiceAccountJson || hasDriveKeyFile) && hasDriveFolderId;
+  const driveMode = hasDriveOAuth
+    ? 'oauth'
+    : hasDriveServiceAccount
+      ? 'service_account'
+      : 'disabled';
+
+  const driveMissingVars = [];
+  const driveWarnings = [];
+  if (hasDriveOAuthPartial) {
+    if (!hasDriveOAuthClientId) driveMissingVars.push('GOOGLE_DRIVE_OAUTH_CLIENT_ID');
+    if (!hasDriveOAuthClientSecret) driveMissingVars.push('GOOGLE_DRIVE_OAUTH_CLIENT_SECRET');
+    if (!hasDriveOAuthRefreshToken) driveMissingVars.push('GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN');
+    driveWarnings.push(
+      `OAuth is PARTIALLY configured — add missing Render var(s): ${driveMissingVars.join(', ')}`
+    );
+  }
+  if ((hasDriveServiceAccountJson || hasDriveKeyFile) && !hasDriveFolderId) {
+    driveMissingVars.push('GOOGLE_DRIVE_FOLDER_ID');
+    driveWarnings.push('GOOGLE_DRIVE_FOLDER_ID is REQUIRED for Service Account Drive Sync.');
+  }
+  if (hasDriveServiceAccountJson && driveServiceAccountJsonValid === false) {
+    driveWarnings.push(
+      'GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON is NOT valid JSON (or missing client_email/private_key).'
+    );
+  }
+  if (hasDriveKeyFile && driveKeyFileExists === false) {
+    driveWarnings.push(
+      'GOOGLE_DRIVE_KEY_FILE file NOT FOUND on host — Render does not include local files; use GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON or Option A (OAuth).'
+    );
+  }
+  if (driveMode === 'oauth' && !hasDriveFolderId) {
+    driveWarnings.push(
+      'GOOGLE_DRIVE_FOLDER_ID is not set — set it on Render to pin your single shared Drive folder.'
+    );
+  }
+  if (driveMode === 'disabled' && driveMissingVars.length === 0) {
+    driveMissingVars.push(
+      'GOOGLE_DRIVE_OAUTH_CLIENT_ID',
+      'GOOGLE_DRIVE_OAUTH_CLIENT_SECRET',
+      'GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN',
+      'GOOGLE_DRIVE_FOLDER_ID'
+    );
+  }
 
   // 7. Legacy Messenger Webhook (optional)
   const hasPageAccessToken = isSet(env, 'PAGE_ACCESS_TOKEN');
@@ -139,7 +211,19 @@ function collectEnvDiagnostics(env = process.env, opts = {}) {
     drive: {
       enabled: driveMode !== 'disabled',
       mode: driveMode,
-      hasFolderId: isSet(env, 'GOOGLE_DRIVE_FOLDER_ID'),
+      hasFolderId: hasDriveFolderId,
+      hasOAuthClientId: hasDriveOAuthClientId,
+      hasOAuthClientSecret: hasDriveOAuthClientSecret,
+      hasOAuthRefreshToken: hasDriveOAuthRefreshToken,
+      hasOAuthPartial: hasDriveOAuthPartial,
+      hasServiceAccountJson: hasDriveServiceAccountJson,
+      serviceAccountJsonValid: driveServiceAccountJsonValid,
+      hasKeyFile: hasDriveKeyFile,
+      keyFileExists: driveKeyFileExists,
+      subfolderName: env.GOOGLE_DRIVE_SUBFOLDER_NAME || 'Documents (default)',
+      receiptsSubfolderName: env.GOOGLE_DRIVE_RECEIPTS_SUBFOLDER_NAME || 'Receipts (default)',
+      missingVars: driveMissingVars,
+      warnings: driveWarnings,
     },
     messengerLegacy: {
       hasPageAccessToken,
@@ -176,9 +260,29 @@ function formatEnvDiagnostics(diag) {
     `               TELEGRAM_FACULTY_CHAT_ID=${statusTag(diag.telegram.hasFacultyChatId)}`,
     `               TELEGRAM_MAYORS_CHAT_ID=${statusTag(diag.telegram.hasMayorsChatId)}`,
     '',
-    `  Drive Sync : ${diag.drive.enabled ? `ENABLED (${diag.drive.mode})` : 'DISABLED (optional)'} | GOOGLE_DRIVE_FOLDER_ID=${statusTag(diag.drive.hasFolderId, true)}`,
+    `  Drive Sync : ${diag.drive.enabled ? `ENABLED (${diag.drive.mode})` : 'DISABLED'} | GOOGLE_DRIVE_FOLDER_ID=${statusTag(diag.drive.hasFolderId, diag.drive.mode === 'oauth')}`,
+    `               [Option A - OAuth (Recommended for Render)]`,
+    `                 GOOGLE_DRIVE_OAUTH_CLIENT_ID=${statusTag(diag.drive.hasOAuthClientId, diag.drive.mode === 'service_account')}`,
+    `                 GOOGLE_DRIVE_OAUTH_CLIENT_SECRET=${statusTag(diag.drive.hasOAuthClientSecret, diag.drive.mode === 'service_account')}`,
+    `                 GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN=${statusTag(diag.drive.hasOAuthRefreshToken, diag.drive.mode === 'service_account')}`,
+    `               [Option B - Service Account]`,
+    `                 GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON=${diag.drive.hasServiceAccountJson ? (diag.drive.serviceAccountJsonValid ? 'SET (valid JSON)' : 'SET (INVALID JSON!)') : 'NOT SET'}`,
+    `                 GOOGLE_DRIVE_KEY_FILE=${diag.drive.hasKeyFile ? (diag.drive.keyFileExists ? 'SET (file found)' : 'SET (FILE MISSING on host!)') : 'NOT SET'}`,
+    `               [Folders]`,
+    `                 GOOGLE_DRIVE_FOLDER_ID=${statusTag(diag.drive.hasFolderId, diag.drive.mode === 'oauth')} | Docs=${diag.drive.subfolderName} | Receipts=${diag.drive.receiptsSubfolderName}`,
     `  Messenger  : PAGE_ACCESS_TOKEN=${statusTag(diag.messengerLegacy.hasPageAccessToken, true)} | VERIFY_TOKEN=${statusTag(diag.messengerLegacy.hasVerifyToken, true)}`,
   ];
+
+  if (diag.drive.warnings?.length > 0 || !diag.drive.enabled) {
+    lines.push('');
+    lines.push('  [DriveSync Debug] Render Environment Checklist (values hidden):');
+    if (!diag.drive.enabled && diag.drive.missingVars?.length > 0) {
+      lines.push(`    -> Missing Render env vars to enable Drive Sync: ${diag.drive.missingVars.join(', ')}`);
+    }
+    for (const w of diag.drive.warnings || []) {
+      lines.push(`    -> WARNING: ${w}`);
+    }
+  }
 
   if (diag.missingRequired.length > 0) {
     lines.push('');
@@ -207,40 +311,70 @@ function formatEnvDiagnostics(diag) {
 }
 
 /**
- * Print env diagnostics and run a non-blocking MongoDB ping to confirm live connectivity.
+ * Print env diagnostics and run non-blocking MongoDB + Google Drive connectivity probes.
  */
 async function runStartupDiagnostics({
   env = process.env,
   firebaseInitialized = false,
   firebaseError = null,
   getDatabase = null,
+  driveSync = null,
   logger = console,
   onMongoStatus = null,
+  onDriveStatus = null,
 } = {}) {
   const diag = collectEnvDiagnostics(env, { firebaseInitialized, firebaseError });
   logger.log(formatEnvDiagnostics(diag));
 
+  let mongoConnected = false;
+  let mongoError;
   if (!diag.mongodb.configured) {
     logger.warn('[DeployCheck] Live MongoDB connection check skipped: MONGODB_URI is MISSING.');
     onMongoStatus?.('not_configured');
-    return { diag, mongoConnected: false };
-  }
-
-  if (typeof getDatabase === 'function') {
+  } else if (typeof getDatabase === 'function') {
     try {
       const db = await getDatabase();
       await db.admin().ping();
       logger.log(`[DeployCheck] Live MongoDB GridFS ping: CONNECTED (db=${diag.mongodb.database})`);
       onMongoStatus?.('connected');
-      return { diag, mongoConnected: true };
+      mongoConnected = true;
     } catch (err) {
       logger.error(`[DeployCheck] Live MongoDB GridFS ping: FAILED (${err.message})`);
       onMongoStatus?.('error');
-      return { diag, mongoConnected: false, mongoError: err.message };
+      mongoError = err.message;
     }
   }
 
-  return { diag, mongoConnected: false };
+  let driveProbe = null;
+  if (driveSync && typeof driveSync.diagnoseConnection === 'function') {
+    driveProbe = await driveSync.diagnoseConnection();
+    if (driveProbe.ok) {
+      logger.log(
+        `[DeployCheck] Live Google Drive Sync probe: CONNECTED (mode=${driveProbe.mode}, rootFolder="${driveProbe.rootFolderName}", documentsSubfolder=${driveProbe.documentsSubfolderResolved ? 'OK' : 'UNRESOLVED'})`
+      );
+      onDriveStatus?.('connected');
+    } else if (driveProbe.status === 'disabled') {
+      logger.warn(
+        `[DeployCheck] Live Google Drive Sync probe: DISABLED — ${driveProbe.hint}`
+      );
+      onDriveStatus?.('disabled');
+    } else {
+      logger.error(
+        `[DeployCheck] Live Google Drive Sync probe: FAILED (mode=${driveProbe.mode}${driveProbe.code ? `, code=${driveProbe.code}` : ''}) — ${driveProbe.error}`
+      );
+      if (driveProbe.hint) {
+        logger.error(`[DeployCheck] Google Drive Fix Hint: ${driveProbe.hint}`);
+      }
+      onDriveStatus?.('error');
+    }
+  }
+
+  return {
+    diag,
+    mongoConnected,
+    ...(mongoError ? { mongoError } : {}),
+    ...(driveProbe ? { driveProbe } : {}),
+  };
 }
 
 module.exports = {

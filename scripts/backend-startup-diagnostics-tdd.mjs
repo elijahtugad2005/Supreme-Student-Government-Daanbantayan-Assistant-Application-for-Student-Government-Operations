@@ -153,6 +153,116 @@ check(
     failLogs.some((l) => l.includes('Live MongoDB GridFS ping: FAILED'))
 );
 
+// 4. Google Drive Sync partial OAuth, invalid Service Account JSON, missing key file & live probe tests
+const driveSync = require('../backend/services/driveSync.js');
+
+// 4a. Partial OAuth identifies exact missing env var name without leaking secrets
+const partialOAuthDiag = collectEnvDiagnostics(
+  {
+    GOOGLE_DRIVE_OAUTH_CLIENT_ID: 'SECRET_PARTIAL_CLIENT_ID_111',
+    GOOGLE_DRIVE_OAUTH_CLIENT_SECRET: 'SECRET_PARTIAL_CLIENT_SECRET_222',
+  },
+  { firebaseInitialized: false, serviceAccountFileExists: false }
+);
+const partialOAuthText = formatEnvDiagnostics(partialOAuthDiag);
+check(
+  'Partial OAuth flags exact missing GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN without leaking values',
+  partialOAuthDiag.drive.hasOAuthPartial === true &&
+    partialOAuthDiag.drive.missingVars.includes('GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN') &&
+    partialOAuthText.includes('GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN=MISSING') &&
+    !partialOAuthText.includes('SECRET_PARTIAL_CLIENT_ID_111') &&
+    !partialOAuthText.includes('SECRET_PARTIAL_CLIENT_SECRET_222'),
+  JSON.stringify(partialOAuthDiag.drive)
+);
+
+// 4b. Service Account with malformed JSON + missing folder ID warns clearly and leaks zero JSON
+const badSaDiag = collectEnvDiagnostics(
+  {
+    GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON: '{bad-json-SUPER_SECRET_SA_KEY_999',
+  },
+  { firebaseInitialized: false, serviceAccountFileExists: false }
+);
+const badSaText = formatEnvDiagnostics(badSaDiag);
+check(
+  'Malformed GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON and missing GOOGLE_DRIVE_FOLDER_ID are flagged safely',
+  badSaDiag.drive.serviceAccountJsonValid === false &&
+    badSaDiag.drive.missingVars.includes('GOOGLE_DRIVE_FOLDER_ID') &&
+    badSaText.includes('SET (INVALID JSON!)') &&
+    !badSaText.includes('SUPER_SECRET_SA_KEY_999'),
+  JSON.stringify(badSaDiag.drive)
+);
+
+// 4c. Missing local GOOGLE_DRIVE_KEY_FILE warns about Render container
+const missingKeyFileDiag = collectEnvDiagnostics(
+  {
+    GOOGLE_DRIVE_KEY_FILE: './nonexistent/drive-sa-secret.json',
+    GOOGLE_DRIVE_FOLDER_ID: '1FolderIdTest1234567890',
+  },
+  { firebaseInitialized: false, serviceAccountFileExists: false }
+);
+const missingKeyFileText = formatEnvDiagnostics(missingKeyFileDiag);
+check(
+  'Missing GOOGLE_DRIVE_KEY_FILE logs FILE MISSING warning for Render',
+  missingKeyFileDiag.drive.keyFileExists === false &&
+    missingKeyFileText.includes('SET (FILE MISSING on host!)') &&
+    missingKeyFileDiag.drive.warnings.some((w) => w.includes('Render')),
+  JSON.stringify(missingKeyFileDiag.drive)
+);
+
+// 4d. Live Drive probe CONNECTED & FAILED (invalid_grant hint)
+let reportedDriveStatus = null;
+const probeLogs = [];
+const probeOkRes = await runStartupDiagnostics({
+  env: FAKE_SECRETS,
+  firebaseInitialized: true,
+  driveSync: {
+    diagnoseConnection: async () => ({
+      ok: true,
+      status: 'connected',
+      mode: 'oauth',
+      rootFolderName: 'SSG Document Archive',
+      documentsSubfolderResolved: true,
+      error: null,
+      hint: null,
+    }),
+  },
+  logger: {
+    log: (m) => probeLogs.push(String(m)),
+    warn: (m) => probeLogs.push(String(m)),
+    error: (m) => probeLogs.push(String(m)),
+  },
+  onDriveStatus: (s) => {
+    reportedDriveStatus = s;
+  },
+});
+check(
+  'Live Google Drive probe logs CONNECTED and updates onDriveStatus callback',
+  probeOkRes.driveProbe?.ok === true &&
+    reportedDriveStatus === 'connected' &&
+    probeLogs.some((l) => l.includes('Live Google Drive Sync probe: CONNECTED')),
+  JSON.stringify({ reportedDriveStatus, probeLogs })
+);
+
+const classifiedGrant = driveSync.classifyDriveError({
+  response: { status: 400, data: { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' } },
+  message: 'invalid_grant',
+});
+check(
+  'classifyDriveError() maps invalid_grant to refresh-token Render fix hint',
+  /GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN/i.test(classifiedGrant.hint) && /7 days|expired/i.test(classifiedGrant.hint),
+  JSON.stringify(classifiedGrant)
+);
+
+const classifiedNotFound = driveSync.classifyDriveError({
+  code: 404,
+  message: 'File not found: 1AbC',
+});
+check(
+  'classifyDriveError() maps 404 to GOOGLE_DRIVE_FOLDER_ID sharing fix hint',
+  /GOOGLE_DRIVE_FOLDER_ID/i.test(classifiedNotFound.hint) && /share/i.test(classifiedNotFound.hint),
+  JSON.stringify(classifiedNotFound)
+);
+
 console.log('\n=== Results Summary ===');
 for (const line of results) console.log(line);
 if (failed > 0) {

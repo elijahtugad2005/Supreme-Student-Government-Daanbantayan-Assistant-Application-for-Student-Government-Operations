@@ -91,9 +91,21 @@ async function setDriveState(fileId, state) {
  */
 async function syncToDrive(fileId, buffer, filename, mimeType, meta = {}) {
   if (!driveSync.isEnabled()) {
+    const cfg = driveSync.getDebugConfigSummary?.();
+    console.warn(
+      `[DriveSync][DEBUG] Skipped mirror for ${fileId} (${filename}) — Drive Sync is DISABLED on this server.`,
+      cfg
+        ? `Missing Render env vars: [${(cfg.missingVars || []).join(', ')}]` +
+            (cfg.warnings?.length ? ` | Warnings: ${cfg.warnings.join(' ; ')}` : '')
+        : ''
+    );
     await setDriveState(fileId, { driveSyncStatus: 'disabled' }).catch(() => { });
-    return { status: 'disabled' };
+    return { status: 'disabled', ...(cfg?.missingVars ? { missingEnvVars: cfg.missingVars } : {}) };
   }
+  const activeMode = driveSync.authMode?.() || 'unknown';
+  console.log(
+    `[DriveSync][DEBUG] Starting mirror for ${fileId} ("${filename}", ${buffer?.length || 0} bytes, mode=${activeMode}, folder="${meta.folder || 'Documents'}")`
+  );
   try {
     const { driveFileId, webViewLink, folderName } = await driveSync.mirrorUpload(buffer, filename, mimeType, {
       mongoFileId: fileId,
@@ -112,9 +124,15 @@ async function syncToDrive(fileId, buffer, filename, mimeType, meta = {}) {
     console.log(`[DriveSync] Mirrored ${fileId} -> ${driveFileId} (${folderName || 'Documents'})`);
     return { status: 'synced', driveFileId, webViewLink, folderName: folderName || 'Documents' };
   } catch (err) {
+    const classified = driveSync.classifyDriveError?.(err);
     console.warn(`[DriveSync] Failed for ${fileId}:`, err.message);
+    if (classified) {
+      console.error(
+        `[DriveSync][DEBUG] Mirror FAILED (mode=${activeMode}${classified.code ? `, code=${classified.code}` : ''}) | Reason: ${classified.reason} | Render Fix: ${classified.hint}`
+      );
+    }
     await setDriveState(fileId, { driveSyncStatus: 'failed', driveSyncError: err.message }).catch(() => { });
-    return { status: 'failed', error: err.message };
+    return { status: 'failed', error: err.message, ...(classified?.hint ? { hint: classified.hint } : {}) };
   }
 }
 
@@ -144,7 +162,19 @@ router.get('/', (req, res) => {
  * Whether Synced Storage (Google Drive) is configured on this server.
  */
   router.get('/drive/status', authenticate, requireAccess(DOCUMENT_UPLOAD_ROLES, DOCUMENT_ARCHIVE_OVERRIDES), (req, res) => {
-    res.status(200).json({ success: true, data: { enabled: driveSync.isEnabled() } });
+    const cfg = driveSync.getDebugConfigSummary?.();
+    console.log(
+      `[DriveSync][DEBUG] GET /drive/status -> enabled=${driveSync.isEnabled()} mode=${cfg?.mode || driveSync.authMode?.() || 'disabled'}` +
+        (cfg && !cfg.enabled ? ` missing=[${(cfg.missingVars || []).join(', ')}]` : '')
+    );
+    res.status(200).json({
+      success: true,
+      data: {
+        enabled: driveSync.isEnabled(),
+        mode: cfg?.mode || driveSync.authMode?.() || 'disabled',
+        ...(cfg ? { missingEnvVars: cfg.enabled ? [] : cfg.missingVars, warnings: cfg.warnings } : {}),
+      },
+    });
   });
 
   /**
@@ -157,9 +187,24 @@ router.get('/', (req, res) => {
         const rawScope = String(req.query?.folder || 'all').toLowerCase();
         const scope = ['all', 'documents', 'receipts'].includes(rawScope) ? rawScope : 'all';
         const data = await driveSync.getFolderLinks(scope);
+        if (!data.enabled) {
+          const cfg = driveSync.getDebugConfigSummary?.();
+          console.warn(
+            `[DriveSync][DEBUG] GET /drive/folders?folder=${scope} -> DISABLED.` +
+              (cfg ? ` Missing Render env vars: [${(cfg.missingVars || []).join(', ')}]` : '')
+          );
+        } else {
+          console.log(
+            `[DriveSync][DEBUG] GET /drive/folders?folder=${scope} -> OK (docs=${Boolean(data.documentsFolder)}, receipts=${Boolean(data.receiptsFolder)})`
+          );
+        }
         res.status(200).json({ success: true, data });
       } catch (error) {
-        console.error('[DriveSync] Folder link lookup failed:', error.message);
+        const classified = driveSync.classifyDriveError?.(error);
+        console.error(
+          `[DriveSync][DEBUG] Folder link lookup failed: ${error.message}` +
+            (classified?.hint ? ` | Render Fix: ${classified.hint}` : '')
+        );
         res.status(500).json(sanitizeErrorResponse(error, 'Failed to resolve Google Drive folder links.'));
       }
     });
@@ -171,6 +216,9 @@ router.get('/', (req, res) => {
       router.post('/:fileId/drive-sync', authenticate, requireAccess(DOCUMENT_UPLOAD_ROLES, DOCUMENT_ARCHIVE_OVERRIDES), async (req, res) => {
         try {
           const { fileId } = req.params;
+          console.log(
+            `[DriveSync][DEBUG] POST /${fileId}/drive-sync requested by ${req.user?.email || 'unknown'} (driveMode=${driveSync.authMode?.() || 'disabled'})`
+          );
           const metadata = await getFileMetadata(fileId);
           if (!metadata) return res.status(404).json({ success: false, error: 'File not found' });
 
@@ -193,7 +241,11 @@ router.get('/', (req, res) => {
           });
           res.status(result.status === 'failed' ? 502 : 200).json({ success: result.status !== 'failed', data: result });
         } catch (error) {
-          console.error('[DriveSync] Retry error:', error.message);
+          const classified = driveSync.classifyDriveError?.(error);
+          console.error(
+            `[DriveSync][DEBUG] Retry error for ${req.params?.fileId}: ${error.message}` +
+              (classified?.hint ? ` | Render Fix: ${classified.hint}` : '')
+          );
           res.status(500).json(sanitizeErrorResponse(error, 'Drive synchronization request failed.'));
         }
       });
