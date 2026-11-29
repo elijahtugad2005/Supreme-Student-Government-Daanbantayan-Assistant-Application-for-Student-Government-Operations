@@ -2719,3 +2719,584 @@
 :global(.theme-light) .reqMark {
   color: #e61919;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   IMPECCABLE AUDIT TRAIL SHEET — BOUNDED VIEWPORT, STICKY HEADERS & PAGINATION
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.ledgerSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 240px;
+  min-width: 200px;
+  max-width: 340px;
+}
+
+.ledgerSearchIcon {
+  position: absolute;
+  left: 0.7rem;
+  color: #64748b;
+  pointer-events: none;
+}
+
+.ledgerSearchInput {
+  width: 100%;
+  padding: 0.42rem 1.9rem 0.42rem 2.1rem;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ledgerSearchInput:focus-visible {
+  outline: none;
+  border-color: #7a121d;
+  box-shadow: 0 0 0 2px rgba(122, 18, 29, 0.16);
+}
+
+.ledgerSearchClear {
+  position: absolute;
+  right: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+}
+
+.ledgerSearchClear:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.ledgerSheetShell {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.ledgerSheetMetaBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.ledgerRangeSummary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledgerRangeSummary strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.ledgerPageTag {
+  margin-left: 0.35rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(122, 18, 29, 0.08);
+  color: #7a121d;
+}
+
+.ledgerPageSizeControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #475569;
+}
+
+.ledgerPageSizeSelect {
+  padding: 0.28rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.ledgerPageSizeSelect:focus-visible {
+  outline: none;
+  border-color: #7a121d;
+  box-shadow: 0 0 0 2px rgba(122, 18, 29, 0.16);
+}
+
+/* Bounded audit sheet viewport — prevents infinite page scroll while keeping headers pinned */
+.ledgerSheetShell .ledgerTableWrap {
+  max-height: 620px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(122, 18, 29, 0.35) transparent;
+}
+
+.ledgerSheetShell .ledgerTableWrap::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.ledgerSheetShell .ledgerTableWrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ledgerSheetShell .ledgerTableWrap::-webkit-scrollbar-thumb {
+  background: rgba(122, 18, 29, 0.3);
+  border-radius: 999px;
+}
+
+.ledgerSheetShell .ledgerTable {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledgerSheetShell .ledgerTable thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 0.62rem 0.75rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  background: #f1f5f9;
+}
+
+.ledgerSheetShell .ledgerTable tbody td {
+  padding: 0.56rem 0.75rem;
+  vertical-align: top;
+  font-size: 0.83rem;
+  line-height: 1.38;
+}
+
+.ledgerSheetShell .ledgerTable tbody tr:nth-child(even) td {
+  background: rgba(15, 23, 42, 0.018);
+}
+
+.ledgerSheetShell .ledgerTable tbody tr:hover td {
+  background: rgba(122, 18, 29, 0.045);
+}
+
+.ledgerRefCell {
+  font-family: 'JetBrains Mono', 'Courier New', monospace;
+  font-size: 0.77rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ledgerDateCell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+}
+
+.ledgerStorageText {
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.ledgerPurposePrimary {
+  font-weight: 600;
+  font-size: 0.82rem;
+}
+
+.ledgerPurposeSub {
+  font-size: 0.73rem;
+  color: #64748b;
+  text-transform: capitalize;
+  margin-top: 0.1rem;
+}
+
+.ledgerDescCell {
+  min-width: 210px;
+  max-width: 340px;
+}
+
+.ledgerDescText {
+  line-height: 1.38;
+}
+
+.ledgerResolutionRef {
+  font-size: 0.73rem;
+  color: #2563eb;
+  font-weight: 600;
+  margin-top: 0.18rem;
+}
+
+.ledgerReceiptRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+  font-size: 0.73rem;
+}
+
+.ledgerReceiptChip {
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(180, 83, 9, 0.12);
+  color: #b45309;
+  font-weight: 600;
+}
+
+.ledgerReceiptMeta {
+  color: #475569;
+  font-weight: 500;
+}
+
+.ledgerReceiptDetail {
+  color: #64748b;
+}
+
+.ledgerReceiptLink {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #0284c7;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: inherit;
+}
+
+.ledgerReceiptLink:hover {
+  color: #0369a1;
+}
+
+.ledgerNumCol {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledgerActionCol {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ledgerReverseBtn {
+  padding: 0.28rem 0.62rem;
+  font-size: 0.74rem;
+}
+
+/* Pagination Footer Bar */
+.ledgerPaginationBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.68rem 0.9rem;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.ledgerPaginationControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  flex-wrap: wrap;
+}
+
+.ledgerPageNumbers {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0 0.18rem;
+}
+
+.ledgerPageBtn,
+.ledgerPageNumBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 0.6rem;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ledgerPageNumBtn {
+  padding: 0 0.45rem;
+}
+
+.ledgerPageBtn:hover:not(:disabled),
+.ledgerPageNumBtn:hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+}
+
+.ledgerPageBtn:focus-visible,
+.ledgerPageNumBtn:focus-visible {
+  outline: none;
+  border-color: #7a121d;
+  box-shadow: 0 0 0 2px rgba(122, 18, 29, 0.2);
+}
+
+.ledgerPageBtn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.ledgerPageNumBtnActive {
+  background: #7a121d;
+  border-color: #7a121d;
+  color: #ffffff;
+}
+
+.ledgerPageNumBtnActive:hover:not(:disabled) {
+  background: #5f0d16;
+  border-color: #5f0d16;
+}
+
+.ledgerPageEllipsis {
+  padding: 0 0.25rem;
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
+/* ─── Classic Dark Theme Overrides (CTU Royal Maroon & Gold) ─── */
+:global(.theme-dark) .ledgerSearchIcon {
+  color: #c9a9ad;
+}
+
+:global(.theme-dark) .ledgerSearchInput {
+  background: rgba(24, 3, 6, 0.85);
+  border-color: rgba(212, 175, 55, 0.28);
+  color: #fff6e5;
+}
+
+:global(.theme-dark) .ledgerSearchInput::placeholder {
+  color: #b8989c;
+}
+
+:global(.theme-dark) .ledgerSearchInput:focus-visible {
+  border-color: #d4af37;
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.22);
+}
+
+:global(.theme-dark) .ledgerSearchClear {
+  color: #c9a9ad;
+}
+
+:global(.theme-dark) .ledgerSearchClear:hover {
+  color: #ffea9f;
+  background: rgba(212, 175, 55, 0.14);
+}
+
+:global(.theme-dark) .ledgerSheetShell {
+  background: rgba(22, 3, 6, 0.65);
+  border-color: rgba(212, 175, 55, 0.24);
+}
+
+:global(.theme-dark) .ledgerSheetMetaBar,
+:global(.theme-dark) .ledgerPaginationBar {
+  background: rgba(38, 6, 11, 0.82);
+  border-color: rgba(212, 175, 55, 0.2);
+}
+
+:global(.theme-dark) .ledgerRangeSummary,
+:global(.theme-dark) .ledgerPageSizeControl {
+  color: #c9a9ad;
+}
+
+:global(.theme-dark) .ledgerRangeSummary strong {
+  color: #ffea9f;
+}
+
+:global(.theme-dark) .ledgerPageTag {
+  background: rgba(212, 175, 55, 0.16);
+  color: #ffea9f;
+}
+
+:global(.theme-dark) .ledgerPageSizeSelect {
+  background: rgba(24, 3, 6, 0.9);
+  border-color: rgba(212, 175, 55, 0.3);
+  color: #fff6e5;
+}
+
+:global(.theme-dark) .ledgerSheetShell .ledgerTableWrap {
+  scrollbar-color: rgba(212, 175, 55, 0.42) rgba(24, 3, 6, 0.4);
+}
+
+:global(.theme-dark) .ledgerSheetShell .ledgerTableWrap::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.38);
+}
+
+:global(.theme-dark) .ledgerSheetShell .ledgerTable thead th {
+  background: #2b060b !important;
+  box-shadow: 0 1px 0 rgba(212, 175, 55, 0.25);
+}
+
+:global(.theme-dark) .ledgerSheetShell .ledgerTable tbody tr:nth-child(even) td {
+  background: rgba(255, 234, 159, 0.025);
+}
+
+:global(.theme-dark) .ledgerSheetShell .ledgerTable tbody tr:hover td {
+  background: rgba(212, 175, 55, 0.075);
+}
+
+:global(.theme-dark) .ledgerStorageText,
+:global(.theme-dark) .ledgerPurposeSub,
+:global(.theme-dark) .ledgerReceiptDetail {
+  color: #b8989c;
+}
+
+:global(.theme-dark) .ledgerResolutionRef {
+  color: #7dd3fc;
+}
+
+:global(.theme-dark) .ledgerReceiptChip {
+  background: rgba(212, 175, 55, 0.18);
+  color: #fde68a;
+}
+
+:global(.theme-dark) .ledgerReceiptMeta {
+  color: #e2e8f0;
+}
+
+:global(.theme-dark) .ledgerReceiptLink {
+  color: #38bdf8;
+}
+
+:global(.theme-dark) .ledgerReceiptLink:hover {
+  color: #7dd3fc;
+}
+
+:global(.theme-dark) .ledgerPageBtn,
+:global(.theme-dark) .ledgerPageNumBtn {
+  background: rgba(26, 4, 7, 0.85);
+  border-color: rgba(212, 175, 55, 0.28);
+  color: #f8fafc;
+}
+
+:global(.theme-dark) .ledgerPageBtn:hover:not(:disabled),
+:global(.theme-dark) .ledgerPageNumBtn:hover:not(:disabled) {
+  background: rgba(212, 175, 55, 0.16);
+  border-color: rgba(212, 175, 55, 0.55);
+  color: #ffea9f;
+}
+
+:global(.theme-dark) .ledgerPageNumBtnActive {
+  background: linear-gradient(135deg, #d4af37 0%, #b8860b 100%);
+  border-color: #ffea9f;
+  color: #160406;
+  font-weight: 800;
+}
+
+:global(.theme-dark) .ledgerPageNumBtnActive:hover:not(:disabled) {
+  background: linear-gradient(135deg, #e5c351 0%, #c89615 100%);
+  color: #160406;
+}
+
+:global(.theme-dark) .ledgerPageEllipsis {
+  color: #b8989c;
+}
+
+/* ─── Modern Light Theme Overrides (Swiss Brutalist Ink & Paper) ─── */
+:global(.theme-light) .ledgerSearchInput {
+  border-radius: 0px;
+  border: 2px solid #0a0a0a;
+  font-family: 'JetBrains Mono', 'Courier New', monospace;
+  font-size: 0.8rem;
+}
+
+:global(.theme-light) .ledgerSheetShell {
+  border-radius: 0px;
+  border: 2px solid #0a0a0a;
+}
+
+:global(.theme-light) .ledgerSheetMetaBar,
+:global(.theme-light) .ledgerPaginationBar {
+  background: #f4f4f0;
+  border-color: #0a0a0a;
+  font-family: 'JetBrains Mono', 'Courier New', monospace;
+}
+
+:global(.theme-light) .ledgerPageTag {
+  border-radius: 0px;
+  border: 1.5px solid #0a0a0a;
+  background: #ffffff;
+  color: #0a0a0a;
+}
+
+:global(.theme-light) .ledgerPageSizeSelect,
+:global(.theme-light) .ledgerPageBtn,
+:global(.theme-light) .ledgerPageNumBtn {
+  border-radius: 0px;
+  border: 1.5px solid #0a0a0a;
+  font-family: 'JetBrains Mono', 'Courier New', monospace;
+}
+
+:global(.theme-light) .ledgerPageNumBtnActive {
+  background: #0a0a0a;
+  border-color: #0a0a0a;
+  color: #ffffff;
+}
+
+:global(.theme-light) .ledgerSheetShell .ledgerTable {
+  border: none;
+}
+
+:global(.theme-light) .ledgerSheetShell .ledgerTable thead th {
+  background: #0a0a0a;
+  color: #ffffff;
+}
+
+@media (max-width: 640px) {
+  .ledgerSearchWrap {
+    max-width: none;
+    width: 100%;
+  }
+
+  .ledgerSheetShell .ledgerTableWrap {
+    max-height: 500px;
+  }
+
+  .ledgerSheetMetaBar,
+  .ledgerPaginationBar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ledgerPaginationControls {
+    justify-content: center;
+  }
+}

@@ -760,3 +760,87 @@ export function computeLedgerPoolCounts(
   };
   return counts;
 }
+
+export const LEDGER_MIN_PAGE_SIZE = 20;
+export const LEDGER_PAGE_SIZE_OPTIONS = [20, 35, 50];
+
+/**
+ * Filters ledger trail rows by a free-text audit search query across
+ * refNumber, description, expensePurpose, payeeOrPayer, OR #, resolutionRef, and pool.
+ */
+export function searchLedgerTrail(trailRows = [], searchQuery = '') {
+  if (!Array.isArray(trailRows) || trailRows.length === 0) return [];
+  const q = String(searchQuery ?? '').trim().toLowerCase();
+  if (!q) return trailRows;
+
+  return trailRows.filter((row) => {
+    const tx = row?.tx;
+    if (!tx) return false;
+    return (
+      String(tx.refNumber || tx.id || '').toLowerCase().includes(q) ||
+      String(tx.description || '').toLowerCase().includes(q) ||
+      String(tx.expensePurpose || '').toLowerCase().includes(q) ||
+      String(tx.payeeOrPayer || '').toLowerCase().includes(q) ||
+      String(tx.receiptOrNumber || '').toLowerCase().includes(q) ||
+      String(tx.receiptLabel || '').toLowerCase().includes(q) ||
+      String(tx.resolutionRef || '').toLowerCase().includes(q) ||
+      String(tx.transactionType || '').toLowerCase().includes(q) ||
+      String(row.pool || '').toLowerCase().includes(q)
+    );
+  });
+}
+
+/**
+ * Paginates filtered ledger rows with a strict minimum of 20 records per page
+ * so officers can audit at least 20 entries per sheet without endless page scrolling.
+ */
+export function paginateLedgerRows(
+  rows = [],
+  { page = 1, pageSize = LEDGER_MIN_PAGE_SIZE } = {}
+) {
+  const list = Array.isArray(rows) ? rows : [];
+  const parsedSize = Math.floor(Number(pageSize));
+  const safePageSize = Number.isFinite(parsedSize)
+    ? Math.max(LEDGER_MIN_PAGE_SIZE, parsedSize)
+    : LEDGER_MIN_PAGE_SIZE;
+
+  const totalRows = list.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / safePageSize));
+  const parsedPage = Math.floor(Number(page)) || 1;
+  const currentPage = Math.min(Math.max(1, parsedPage), totalPages);
+
+  const startOffset = (currentPage - 1) * safePageSize;
+  const pageRows = list.slice(startOffset, startOffset + safePageSize);
+  const startIndex = totalRows === 0 ? 0 : startOffset + 1;
+  const endIndex = totalRows === 0 ? 0 : startOffset + pageRows.length;
+
+  return {
+    pageRows,
+    currentPage,
+    pageSize: safePageSize,
+    totalRows,
+    totalPages,
+    startIndex,
+    endIndex,
+    hasPrev: currentPage > 1,
+    hasNext: currentPage < totalPages,
+  };
+}
+
+/**
+ * Builds a compact page-number sequence with ellipsis markers ('...') for pagination buttons.
+ */
+export function getLedgerPageNumbers(currentPage, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  const left = Math.max(2, currentPage - 1);
+  const right = Math.min(totalPages - 1, currentPage + 1);
+
+  if (left > 2) pages.push('...');
+  for (let p = left; p <= right; p += 1) pages.push(p);
+  if (right < totalPages - 1) pages.push('...');
+  pages.push(totalPages);
+  return pages;
+}

@@ -15,10 +15,14 @@ import {
 import {
   LEDGER_POOL_KEYS,
   LEDGER_DIRECTIONS,
+  LEDGER_MIN_PAGE_SIZE,
   resolveLedgerPool,
   toggleLedgerPool,
   computeLedgerRunningTrail,
   filterLedgerTrail,
+  searchLedgerTrail,
+  paginateLedgerRows,
+  getLedgerPageNumbers,
   computeLedgerBridgeSummary,
   computeLedgerPoolCounts,
 } from '../src/utils/ledgerRunningBalance.js';
@@ -376,6 +380,64 @@ test('unlinked MERCHANDISE_ORDER_REVERSAL credits then debits IGF running trail 
     trail.endingBalances.get('fund_igf_main'),
     computeAuthoritativeFundBalanceCentavos(igfOnly[0], orderTxs, [])
   );
+});
+
+test('paginateLedgerRows enforces minimum 20 records per page and paginates 55 entries cleanly across 3 sheets', () => {
+  assert.equal(LEDGER_MIN_PAGE_SIZE, 20);
+  const rows55 = Array.from({ length: 55 }, (_, i) => ({
+    pool: 'IGF',
+    tx: {
+      id: `tx_${i + 1}`,
+      refNumber: `IGF-2026-${String(i + 1).padStart(3, '0')}`,
+      description: `Entry ${i + 1}`,
+      expensePurpose: 'Collection',
+    },
+  }));
+
+  // Attempting to pass pageSize < 20 must clamp up to 20
+  const clamped = paginateLedgerRows(rows55, { page: 1, pageSize: 10 });
+  assert.equal(clamped.pageSize, 20);
+  assert.equal(clamped.pageRows.length, 20);
+  assert.equal(clamped.totalPages, 3);
+  assert.equal(clamped.startIndex, 1);
+  assert.equal(clamped.endIndex, 20);
+  assert.equal(clamped.hasPrev, false);
+  assert.equal(clamped.hasNext, true);
+
+  const page2 = paginateLedgerRows(rows55, { page: 2, pageSize: 20 });
+  assert.equal(page2.startIndex, 21);
+  assert.equal(page2.endIndex, 40);
+  assert.equal(page2.pageRows[0].tx.id, 'tx_21');
+  assert.equal(page2.hasPrev, true);
+  assert.equal(page2.hasNext, true);
+
+  const page3 = paginateLedgerRows(rows55, { page: 99, pageSize: 20 });
+  assert.equal(page3.currentPage, 3);
+  assert.equal(page3.startIndex, 41);
+  assert.equal(page3.endIndex, 55);
+  assert.equal(page3.pageRows.length, 15);
+  assert.equal(page3.hasNext, false);
+});
+
+test('searchLedgerTrail filters across Ref #, description, OR #, resolutionRef, and pool', () => {
+  const rows = [
+    { pool: 'PPMP', tx: { id: '1', refNumber: 'EXP-001', description: 'Bondpaper purchase', receiptOrNumber: 'OR-9912', resolutionRef: 'RES-2026-04' } },
+    { pool: 'IGF', tx: { id: '2', refNumber: 'IGF-ORD-SSGDB-001', description: 'Merchandise Sales Revenue: Uniform', payeeOrPayer: 'Juan Dela Cruz' } },
+    { pool: 'IGP', tx: { id: '3', refNumber: 'IGP-VEND-001', description: 'Vendo machine coins' } },
+  ];
+
+  assert.equal(searchLedgerTrail(rows, 'OR-9912').length, 1);
+  assert.equal(searchLedgerTrail(rows, 'RES-2026-04')[0].tx.id, '1');
+  assert.equal(searchLedgerTrail(rows, 'juan dela cruz')[0].tx.id, '2');
+  assert.equal(searchLedgerTrail(rows, 'vendo')[0].tx.id, '3');
+  assert.equal(searchLedgerTrail(rows, '').length, 3);
+});
+
+test('getLedgerPageNumbers builds compact ellipsis sequences for multi-page ledgers', () => {
+  assert.deepEqual(getLedgerPageNumbers(1, 3), [1, 2, 3]);
+  assert.deepEqual(getLedgerPageNumbers(5, 10), [1, '...', 4, 5, 6, '...', 10]);
+  assert.deepEqual(getLedgerPageNumbers(1, 10), [1, 2, '...', 10]);
+  assert.deepEqual(getLedgerPageNumbers(10, 10), [1, '...', 9, 10]);
 });
 
 if (!process.exitCode) {

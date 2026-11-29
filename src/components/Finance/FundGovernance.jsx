@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useFinance } from '../FinanceContext/FinanceProvider.jsx';
 import { useAuth } from '../AuthContext/AuthContext.jsx';
@@ -33,9 +33,14 @@ import {
   LEDGER_POOL_ORDER,
   LEDGER_POOL_META,
   LEDGER_DIRECTIONS,
+  LEDGER_MIN_PAGE_SIZE,
+  LEDGER_PAGE_SIZE_OPTIONS,
   toggleLedgerPool,
   computeLedgerRunningTrail,
   filterLedgerTrail,
+  searchLedgerTrail,
+  paginateLedgerRows,
+  getLedgerPageNumbers,
   computeLedgerBridgeSummary,
   computeLedgerPoolCounts,
 } from '../../utils/ledgerRunningBalance.js';
@@ -69,6 +74,11 @@ import {
   HiEye,
   HiFolder,
   HiExternalLink,
+  HiSearch,
+  HiChevronLeft,
+  HiChevronRight,
+  HiChevronDoubleLeft,
+  HiChevronDoubleRight,
 } from 'react-icons/hi';
 
 const FundGovernance = () => {
@@ -187,11 +197,15 @@ const FundGovernance = () => {
   const [isSavingFundBalance, setIsSavingFundBalance] = useState(false);
   const [allocFundFilter, setAllocFundFilter] = useState('All'); // 'All' | 'fund_fiscal_year_budget' | 'fund_fsg_remittance'
 
-  // QoL Append-Only Financial Ledger Filter & Running Decrement State
+  // QoL Append-Only Financial Ledger Filter, Search & Pagination State (min 20 records/page)
   const [ledgerSelectedPools, setLedgerSelectedPools] = useState([]); // [] = All Funds, or subset of ['PPMP', 'IGF', 'IGP']
   const [ledgerDirection, setLedgerDirection] = useState(LEDGER_DIRECTIONS.ALL);
   const [ledgerHideReversed, setLedgerHideReversed] = useState(false);
   const [ledgerSortOrder, setLedgerSortOrder] = useState('newest'); // 'newest' | 'oldest'
+  const [ledgerSearchQuery, setLedgerSearchQuery] = useState('');
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [ledgerPageSize, setLedgerPageSize] = useState(LEDGER_MIN_PAGE_SIZE);
+  const ledgerTableWrapRef = useRef(null);
 
   const ledgerTrailResult = useMemo(
     () => computeLedgerRunningTrail(visibleTransactions, fundAccounts, igpCollections),
@@ -207,22 +221,48 @@ const FundGovernance = () => {
     [ledgerTrailResult.rows, ledgerDirection, ledgerHideReversed]
   );
 
-  const filteredLedgerRows = useMemo(
+  const filteredLedgerRows = useMemo(() => {
+    const poolFiltered = filterLedgerTrail(ledgerTrailResult.rows, {
+      selectedPools: ledgerSelectedPools,
+      direction: ledgerDirection,
+      hideReversed: ledgerHideReversed,
+      sortOrder: ledgerSortOrder,
+    });
+    return searchLedgerTrail(poolFiltered, ledgerSearchQuery);
+  }, [
+    ledgerTrailResult.rows,
+    ledgerSelectedPools,
+    ledgerDirection,
+    ledgerHideReversed,
+    ledgerSortOrder,
+    ledgerSearchQuery,
+  ]);
+
+  const paginatedLedger = useMemo(
     () =>
-      filterLedgerTrail(ledgerTrailResult.rows, {
-        selectedPools: ledgerSelectedPools,
-        direction: ledgerDirection,
-        hideReversed: ledgerHideReversed,
-        sortOrder: ledgerSortOrder,
+      paginateLedgerRows(filteredLedgerRows, {
+        page: ledgerPage,
+        pageSize: ledgerPageSize,
       }),
-    [
-      ledgerTrailResult.rows,
-      ledgerSelectedPools,
-      ledgerDirection,
-      ledgerHideReversed,
-      ledgerSortOrder,
-    ]
+    [filteredLedgerRows, ledgerPage, ledgerPageSize]
   );
+
+  const ledgerPageNumbers = useMemo(
+    () => getLedgerPageNumbers(paginatedLedger.currentPage, paginatedLedger.totalPages),
+    [paginatedLedger.currentPage, paginatedLedger.totalPages]
+  );
+
+  useEffect(() => {
+    setLedgerPage(1);
+  }, [ledgerSelectedPools, ledgerDirection, ledgerHideReversed, ledgerSortOrder, ledgerSearchQuery, ledgerPageSize]);
+
+  const handleLedgerPageChange = (nextPage) => {
+    const clamped = Math.min(Math.max(1, nextPage), paginatedLedger.totalPages);
+    setLedgerPage(clamped);
+    if (ledgerTableWrapRef.current) {
+      ledgerTableWrapRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   const ledgerBridgeSummary = useMemo(
     () => computeLedgerBridgeSummary(ledgerTrailResult, ledgerSelectedPools, fundAccounts),
@@ -233,13 +273,16 @@ const FundGovernance = () => {
     ledgerSelectedPools.length > 0 ||
     ledgerDirection !== LEDGER_DIRECTIONS.ALL ||
     ledgerHideReversed ||
-    ledgerSortOrder !== 'newest';
+    ledgerSortOrder !== 'newest' ||
+    ledgerSearchQuery.trim().length > 0;
 
   const handleResetLedgerFilters = () => {
     setLedgerSelectedPools([]);
     setLedgerDirection(LEDGER_DIRECTIONS.ALL);
     setLedgerHideReversed(false);
     setLedgerSortOrder('newest');
+    setLedgerSearchQuery('');
+    setLedgerPage(1);
   };
 
   // Form State for new Transaction
@@ -1061,6 +1104,28 @@ const FundGovernance = () => {
           </div>
 
           <div className={styles.ledgerControlsRow}>
+            <div className={styles.ledgerSearchWrap}>
+              <HiSearch size={15} className={styles.ledgerSearchIcon} aria-hidden="true" />
+              <input
+                type="search"
+                className={styles.ledgerSearchInput}
+                value={ledgerSearchQuery}
+                onChange={(e) => setLedgerSearchQuery(e.target.value)}
+                placeholder="Search Ref #, description, purpose, OR #…"
+                aria-label="Search financial ledger records"
+              />
+              {ledgerSearchQuery && (
+                <button
+                  type="button"
+                  className={styles.ledgerSearchClear}
+                  onClick={() => setLedgerSearchQuery('')}
+                  aria-label="Clear ledger search"
+                >
+                  <HiX size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
             <div
               className={styles.ledgerDirectionGroup}
               role="group"
@@ -1248,236 +1313,329 @@ const FundGovernance = () => {
             </button>
           </div>
         ) : (
-          <div className={styles.ledgerTableWrap}>
-            <table className={styles.ledgerTable}>
-              <thead>
-                <tr>
-                  <th>Ref #</th>
-                  <th>Date</th>
-                  <th>Fund Source</th>
-                  <th>Stored In</th>
-                  <th>Type &amp; Purpose</th>
-                  <th>Description</th>
-                  <th>Amount</th>
-                  <th>Balance Trail (Before → After)</th>
-                  <th>Status</th>
-                  {canReverseFinanceLedger && <th>Actions</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredLedgerRows.map((row) => {
-                  const { tx } = row;
-                  const activePoolSet =
-                    ledgerSelectedPools.length > 0 ? new Set(ledgerSelectedPools) : null;
-                  const isInboundTransferView =
-                    Boolean(row.destinationTrail) &&
-                    Boolean(activePoolSet) &&
-                    !activePoolSet.has(row.pool) &&
-                    activePoolSet.has(row.destinationTrail.pool);
-                  const displayIsOutflow = isInboundTransferView ? false : row.isOutflow;
-                  const displayBeforeCentavos = isInboundTransferView
-                    ? row.destinationTrail.beforeCentavos
-                    : row.beforeCentavos;
-                  const displayAfterCentavos = isInboundTransferView
-                    ? row.destinationTrail.afterCentavos
-                    : row.afterCentavos;
-                  const displayDeltaCentavos = isInboundTransferView
-                    ? row.destinationTrail.deltaCentavos
-                    : row.effectiveDeltaCentavos;
+          <div className={styles.ledgerSheetShell}>
+            {/* Top Sheet Status & Page Size Bar */}
+            <div className={styles.ledgerSheetMetaBar}>
+              <span className={styles.ledgerRangeSummary}>
+                Showing <strong>{paginatedLedger.startIndex}–{paginatedLedger.endIndex}</strong> of{' '}
+                <strong>{paginatedLedger.totalRows}</strong> recorded audit{' '}
+                {paginatedLedger.totalRows === 1 ? 'entry' : 'entries'}
+                {paginatedLedger.totalPages > 1 && (
+                  <span className={styles.ledgerPageTag}>
+                    Page {paginatedLedger.currentPage} / {paginatedLedger.totalPages}
+                  </span>
+                )}
+              </span>
 
-                  const matchedFundAcc = fundAccounts.find((a) => a.id === tx.fundAccountId);
-                  const destFundAcc = row.destinationTrail
-                    ? fundAccounts.find((a) => a.id === row.destinationTrail.accountId)
-                    : null;
-                  const txStorageLocation = inferTransactionStorageLocation(tx, matchedFundAcc);
+              <label className={styles.ledgerPageSizeControl}>
+                <span>Records / sheet</span>
+                <select
+                  className={styles.ledgerPageSizeSelect}
+                  value={ledgerPageSize}
+                  onChange={(e) => setLedgerPageSize(Math.max(LEDGER_MIN_PAGE_SIZE, Number(e.target.value) || LEDGER_MIN_PAGE_SIZE))}
+                  aria-label="Records per audit sheet page"
+                >
+                  {LEDGER_PAGE_SIZE_OPTIONS.map((sizeOpt) => (
+                    <option key={sizeOpt} value={sizeOpt}>
+                      {sizeOpt} rows
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
 
-                  return (
-                    <tr
-                      key={tx.id}
-                      className={row.isVoidedPair ? styles.ledgerRowVoided : undefined}
-                    >
-                      <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>
-                        {tx.refNumber || tx.id.slice(0, 8)}
-                      </td>
-                      <td>
-                        {(() => {
-                          const rawDate = tx.createdAt || tx.postedAt;
-                          if (rawDate?.toDate) return rawDate.toDate().toLocaleDateString();
-                          if (rawDate) {
-                            const parsed = new Date(rawDate);
-                            if (!Number.isNaN(parsed.getTime())) return parsed.toLocaleDateString();
-                          }
-                          return new Date().toLocaleDateString();
-                        })()}
-                      </td>
-                      <td>
-                        <div className={styles.ledgerFundCell}>
-                          <span className={styles.ledgerFundName}>
-                            {isInboundTransferView && destFundAcc
-                              ? destFundAcc.name
-                              : TOP_LEVEL_FUND_LABELS[tx.fundCategory] || tx.fundCategory}
-                          </span>
-                          <span className={styles.ledgerPoolTag}>
-                            {isInboundTransferView ? row.destinationTrail.pool : row.pool}
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-                          {txStorageLocation}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ fontWeight: 500 }}>{tx.expensePurpose}</div>
-                        <div
-                          style={{
-                            fontSize: '0.75rem',
-                            color: '#64748b',
-                            textTransform: 'capitalize',
-                          }}
-                        >
-                          {isInboundTransferView ? 'Transfer In' : tx.transactionType}
-                        </div>
-                      </td>
-                      <td>
-                        <div>{tx.description}</div>
-                        {tx.resolutionRef && (
-                          <div style={{ fontSize: '0.75rem', color: '#2563eb' }}>
-                            Res: {tx.resolutionRef}
-                          </div>
-                        )}
-                        {(tx.receiptLabel || tx.receiptOrNumber || tx.receiptDetails || tx.receiptDriveLink || tx.receiptUrl) && (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '0.25rem', fontSize: '0.74rem' }}>
-                            {tx.receiptLabel && (
-                              <span style={{ padding: '0.1rem 0.45rem', borderRadius: '999px', background: 'rgba(212, 175, 55, 0.16)', color: '#fbbf24' }}>
-                                {tx.receiptLabel}
-                              </span>
-                            )}
-                            {tx.receiptOrNumber && (
-                              <span style={{ color: '#cbd5e1' }}>
-                                OR #: {tx.receiptOrNumber}
-                              </span>
-                            )}
-                            {tx.receiptDetails && (
-                              <span style={{ color: '#94a3b8' }}>
-                                • {tx.receiptDetails}
-                              </span>
-                            )}
-                            {hasViewableReceipt(tx) && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenLedgerReceipt(tx)}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  padding: 0,
-                                  color: '#38bdf8',
-                                  textDecoration: 'underline',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  fontSize: 'inherit',
-                                }}
-                              >
-                                {isDirectBrowserReceiptUrl(tx.receiptDriveLink) ? 'View Receipt (Drive)' : 'View Receipt'}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <span className={displayIsOutflow ? styles.amountOut : styles.amountIn}>
-                          {displayIsOutflow ? '-' : '+'}
-                          {formatPHP(tx.amountCentavos || 0, true)}
-                        </span>
-                      </td>
-                      <td>
-                        {row.isVoidedPair ? (
-                          <div className={styles.balanceTrailCell}>
-                            <span className={styles.balanceTrailVoided}>
-                              {formatPHP(displayAfterCentavos, true)}
+            <div className={styles.ledgerTableWrap} ref={ledgerTableWrapRef}>
+              <table className={styles.ledgerTable}>
+                <thead>
+                  <tr>
+                    <th>Ref #</th>
+                    <th>Date</th>
+                    <th>Fund Source</th>
+                    <th>Stored In</th>
+                    <th>Type &amp; Purpose</th>
+                    <th>Description</th>
+                    <th className={styles.ledgerNumCol}>Amount</th>
+                    <th>Balance Trail (Before → After)</th>
+                    <th>Status</th>
+                    {canReverseFinanceLedger && <th className={styles.ledgerActionCol}>Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedLedger.pageRows.map((row) => {
+                    const { tx } = row;
+                    const activePoolSet =
+                      ledgerSelectedPools.length > 0 ? new Set(ledgerSelectedPools) : null;
+                    const isInboundTransferView =
+                      Boolean(row.destinationTrail) &&
+                      Boolean(activePoolSet) &&
+                      !activePoolSet.has(row.pool) &&
+                      activePoolSet.has(row.destinationTrail.pool);
+                    const displayIsOutflow = isInboundTransferView ? false : row.isOutflow;
+                    const displayBeforeCentavos = isInboundTransferView
+                      ? row.destinationTrail.beforeCentavos
+                      : row.beforeCentavos;
+                    const displayAfterCentavos = isInboundTransferView
+                      ? row.destinationTrail.afterCentavos
+                      : row.afterCentavos;
+                    const displayDeltaCentavos = isInboundTransferView
+                      ? row.destinationTrail.deltaCentavos
+                      : row.effectiveDeltaCentavos;
+
+                    const matchedFundAcc = fundAccounts.find((a) => a.id === tx.fundAccountId);
+                    const destFundAcc = row.destinationTrail
+                      ? fundAccounts.find((a) => a.id === row.destinationTrail.accountId)
+                      : null;
+                    const txStorageLocation = inferTransactionStorageLocation(tx, matchedFundAcc);
+
+                    return (
+                      <tr
+                        key={tx.id}
+                        className={row.isVoidedPair ? styles.ledgerRowVoided : undefined}
+                      >
+                        <td className={styles.ledgerRefCell}>
+                          {tx.refNumber || tx.id.slice(0, 8)}
+                        </td>
+                        <td className={styles.ledgerDateCell}>
+                          {(() => {
+                            const rawDate = tx.createdAt || tx.postedAt;
+                            if (rawDate?.toDate) return rawDate.toDate().toLocaleDateString();
+                            if (rawDate) {
+                              const parsed = new Date(rawDate);
+                              if (!Number.isNaN(parsed.getTime())) return parsed.toLocaleDateString();
+                            }
+                            return new Date().toLocaleDateString();
+                          })()}
+                        </td>
+                        <td>
+                          <div className={styles.ledgerFundCell}>
+                            <span className={styles.ledgerFundName}>
+                              {isInboundTransferView && destFundAcc
+                                ? destFundAcc.name
+                                : TOP_LEVEL_FUND_LABELS[tx.fundCategory] || tx.fundCategory}
                             </span>
-                            <span className={styles.balanceTrailMeta}>
-                              {row.isPairedReversal ? 'Reversal offset (₱0 net)' : 'Voided (₱0 net)'}
+                            <span className={styles.ledgerPoolTag}>
+                              {isInboundTransferView ? row.destinationTrail.pool : row.pool}
                             </span>
                           </div>
-                        ) : (
-                          <div className={styles.balanceTrailCell}>
-                            <div className={styles.balanceTrailLine}>
-                              <span className={styles.balanceTrailBefore}>
-                                {formatPHP(displayBeforeCentavos, true)}
-                              </span>
-                              <HiArrowRight
-                                size={12}
-                                className={
-                                  displayDeltaCentavos < 0
-                                    ? styles.balanceTrailArrowOut
-                                    : styles.balanceTrailArrowIn
-                                }
-                                aria-hidden="true"
-                              />
-                              <span
-                                className={
-                                  displayDeltaCentavos < 0
-                                    ? styles.balanceTrailAfterOut
-                                    : styles.balanceTrailAfterIn
-                                }
-                              >
-                                {formatPHP(displayAfterCentavos, true)}
-                              </span>
+                        </td>
+                        <td>
+                          <span className={styles.ledgerStorageText}>
+                            {txStorageLocation}
+                          </span>
+                        </td>
+                        <td>
+                          <div className={styles.ledgerPurposePrimary}>{tx.expensePurpose}</div>
+                          <div className={styles.ledgerPurposeSub}>
+                            {isInboundTransferView ? 'Transfer In' : tx.transactionType}
+                          </div>
+                        </td>
+                        <td className={styles.ledgerDescCell}>
+                          <div className={styles.ledgerDescText}>{tx.description}</div>
+                          {tx.resolutionRef && (
+                            <div className={styles.ledgerResolutionRef}>
+                              Res: {tx.resolutionRef}
                             </div>
-                            {!isInboundTransferView &&
-                              row.destinationTrail &&
-                              row.destinationTrail.deltaCentavos !== 0 && (
-                                <span className={styles.balanceTrailMeta}>
-                                  {destFundAcc?.name || row.destinationTrail.pool}:{' '}
-                                  {formatPHP(row.destinationTrail.beforeCentavos, true)} →{' '}
-                                  {formatPHP(row.destinationTrail.afterCentavos, true)}
+                          )}
+                          {(tx.receiptLabel || tx.receiptOrNumber || tx.receiptDetails || tx.receiptDriveLink || tx.receiptUrl) && (
+                            <div className={styles.ledgerReceiptRow}>
+                              {tx.receiptLabel && (
+                                <span className={styles.ledgerReceiptChip}>
+                                  {tx.receiptLabel}
                                 </span>
                               )}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <span
-                          className={`${styles.statusPill} ${tx.status === TRANSACTION_STATUSES.POSTED
-                            ? styles.statusPosted
-                            : tx.status === TRANSACTION_STATUSES.REVERSED
-                              ? styles.statusReversed
-                              : styles.statusPending
-                            }`}
-                        >
-                          {tx.status}
-                        </span>
-                      </td>
-                      {canReverseFinanceLedger && (
-                        <td>
-                          {tx.isSyntheticIgpCollection ? (
-                            <span
-                              style={{ fontSize: '0.74rem', color: '#94a3b8' }}
-                              title="Historical IGP collection — manage in IGP Projects & Lockers tab"
-                            >
-                              IGP Record
-                            </span>
-                          ) : (
-                            tx.status === TRANSACTION_STATUSES.POSTED &&
-                            (tx.transactionType || '').toLowerCase() !== TRANSACTION_TYPES.REVERSAL && (
-                              <button
-                                type="button"
-                                className={styles.secondaryBtn}
-                                style={{ padding: '0.3rem 0.6rem', fontSize: '0.75rem' }}
-                                onClick={() => handleOpenReversal(tx)}
-                              >
-                                Reverse
-                              </button>
-                            )
+                              {tx.receiptOrNumber && (
+                                <span className={styles.ledgerReceiptMeta}>
+                                  OR #: {tx.receiptOrNumber}
+                                </span>
+                              )}
+                              {tx.receiptDetails && (
+                                <span className={styles.ledgerReceiptDetail}>
+                                  · {tx.receiptDetails}
+                                </span>
+                              )}
+                              {hasViewableReceipt(tx) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenLedgerReceipt(tx)}
+                                  className={styles.ledgerReceiptLink}
+                                >
+                                  {isDirectBrowserReceiptUrl(tx.receiptDriveLink) ? 'View Receipt (Drive)' : 'View Receipt'}
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
-                      )}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        <td className={styles.ledgerNumCol}>
+                          <span className={displayIsOutflow ? styles.amountOut : styles.amountIn}>
+                            {displayIsOutflow ? '-' : '+'}
+                            {formatPHP(tx.amountCentavos || 0, true)}
+                          </span>
+                        </td>
+                        <td>
+                          {row.isVoidedPair ? (
+                            <div className={styles.balanceTrailCell}>
+                              <span className={styles.balanceTrailVoided}>
+                                {formatPHP(displayAfterCentavos, true)}
+                              </span>
+                              <span className={styles.balanceTrailMeta}>
+                                {row.isPairedReversal ? 'Reversal offset (₱0 net)' : 'Voided (₱0 net)'}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className={styles.balanceTrailCell}>
+                              <div className={styles.balanceTrailLine}>
+                                <span className={styles.balanceTrailBefore}>
+                                  {formatPHP(displayBeforeCentavos, true)}
+                                </span>
+                                <HiArrowRight
+                                  size={12}
+                                  className={
+                                    displayDeltaCentavos < 0
+                                      ? styles.balanceTrailArrowOut
+                                      : styles.balanceTrailArrowIn
+                                  }
+                                  aria-hidden="true"
+                                />
+                                <span
+                                  className={
+                                    displayDeltaCentavos < 0
+                                      ? styles.balanceTrailAfterOut
+                                      : styles.balanceTrailAfterIn
+                                  }
+                                >
+                                  {formatPHP(displayAfterCentavos, true)}
+                                </span>
+                              </div>
+                              {!isInboundTransferView &&
+                                row.destinationTrail &&
+                                row.destinationTrail.deltaCentavos !== 0 && (
+                                  <span className={styles.balanceTrailMeta}>
+                                    {destFundAcc?.name || row.destinationTrail.pool}:{' '}
+                                    {formatPHP(row.destinationTrail.beforeCentavos, true)} →{' '}
+                                    {formatPHP(row.destinationTrail.afterCentavos, true)}
+                                  </span>
+                                )}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <span
+                            className={`${styles.statusPill} ${tx.status === TRANSACTION_STATUSES.POSTED
+                              ? styles.statusPosted
+                              : tx.status === TRANSACTION_STATUSES.REVERSED
+                                ? styles.statusReversed
+                                : styles.statusPending
+                              }`}
+                          >
+                            {tx.status}
+                          </span>
+                        </td>
+                        {canReverseFinanceLedger && (
+                          <td className={styles.ledgerActionCol}>
+                            {tx.isSyntheticIgpCollection ? (
+                              <span
+                                className={styles.ledgerStorageText}
+                                title="Historical IGP collection — manage in IGP Projects & Lockers tab"
+                              >
+                                IGP Record
+                              </span>
+                            ) : (
+                              tx.status === TRANSACTION_STATUSES.POSTED &&
+                              (tx.transactionType || '').toLowerCase() !== TRANSACTION_TYPES.REVERSAL && (
+                                <button
+                                  type="button"
+                                  className={`${styles.secondaryBtn} ${styles.ledgerReverseBtn}`}
+                                  onClick={() => handleOpenReversal(tx)}
+                                >
+                                  Reverse
+                                </button>
+                              )
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Bottom Sheet Pagination Bar */}
+            <nav
+              className={styles.ledgerPaginationBar}
+              aria-label="Financial ledger sheet pagination"
+            >
+              <span className={styles.ledgerRangeSummary}>
+                Records <strong>{paginatedLedger.startIndex}–{paginatedLedger.endIndex}</strong> of{' '}
+                <strong>{paginatedLedger.totalRows}</strong>
+              </span>
+
+              <div className={styles.ledgerPaginationControls}>
+                <button
+                  type="button"
+                  className={styles.ledgerPageBtn}
+                  onClick={() => handleLedgerPageChange(1)}
+                  disabled={!paginatedLedger.hasPrev}
+                  aria-label="First page"
+                  title="First page"
+                >
+                  <HiChevronDoubleLeft size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={styles.ledgerPageBtn}
+                  onClick={() => handleLedgerPageChange(paginatedLedger.currentPage - 1)}
+                  disabled={!paginatedLedger.hasPrev}
+                  aria-label="Previous page"
+                >
+                  <HiChevronLeft size={14} aria-hidden="true" />
+                  <span>Prev</span>
+                </button>
+
+                <div className={styles.ledgerPageNumbers}>
+                  {ledgerPageNumbers.map((token, idx) =>
+                    token === '...' ? (
+                      <span key={`ellipsis-${idx}`} className={styles.ledgerPageEllipsis} aria-hidden="true">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={token}
+                        type="button"
+                        className={`${styles.ledgerPageNumBtn} ${
+                          token === paginatedLedger.currentPage ? styles.ledgerPageNumBtnActive : ''
+                        }`}
+                        aria-current={token === paginatedLedger.currentPage ? 'page' : undefined}
+                        onClick={() => handleLedgerPageChange(token)}
+                      >
+                        {token}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  className={styles.ledgerPageBtn}
+                  onClick={() => handleLedgerPageChange(paginatedLedger.currentPage + 1)}
+                  disabled={!paginatedLedger.hasNext}
+                  aria-label="Next page"
+                >
+                  <span>Next</span>
+                  <HiChevronRight size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={styles.ledgerPageBtn}
+                  onClick={() => handleLedgerPageChange(paginatedLedger.totalPages)}
+                  disabled={!paginatedLedger.hasNext}
+                  aria-label="Last page"
+                  title="Last page"
+                >
+                  <HiChevronDoubleRight size={14} aria-hidden="true" />
+                </button>
+              </div>
+            </nav>
           </div>
         )}
       </div>
