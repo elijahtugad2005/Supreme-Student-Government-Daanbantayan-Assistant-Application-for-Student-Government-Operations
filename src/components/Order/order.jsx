@@ -259,6 +259,16 @@ function Order(props) {
           }
         }
 
+        const fallbackUnitPrice = Number(editingOrder.productInfo?.pricePerUnit) || 0;
+        const fallbackTotalPrice =
+          Number(editingOrder.productInfo?.totalPrice) || fallbackUnitPrice * newQuantity;
+        const resolvedUnitPrice = activeProduct ? activePricing.unitPrice : fallbackUnitPrice;
+        const resolvedTotalPrice = activeProduct
+          ? activePricing.totalPrice
+          : fallbackUnitPrice > 0
+            ? fallbackUnitPrice * newQuantity
+            : fallbackTotalPrice;
+
         const orderData = {
           orderId: editingOrder.orderId,
           customerInfo: {
@@ -279,8 +289,8 @@ function Order(props) {
               ? { customVariations: formData.customVariations }
               : {}),
             quantity: newQuantity,
-            pricePerUnit: activePricing.unitPrice,
-            totalPrice: activePricing.totalPrice,
+            pricePerUnit: resolvedUnitPrice,
+            totalPrice: resolvedTotalPrice,
           },
           paymentInfo: {
             paymentMethod: formData.paymentMethod,

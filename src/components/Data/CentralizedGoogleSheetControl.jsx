@@ -381,7 +381,7 @@ function CentralizedGoogleSheetControl({
       setStatusNotice({
         type: 'info',
         title: 'Pull Completed (Sheet → Commerce Hub)',
-        message: `Created ${res.created} new order(s), updated ${res.updated} pending order(s), and protected ${res.protectedCount} Claimed/IGF-Synced order(s).`,
+        message: `Created ${res.created} new order(s), updated ${res.updated} pending order(s), skipped ${res.unchangedCount || 0} already-in-sync order(s), and protected ${res.protectedCount} Claimed/IGF-Synced order(s).`,
       });
       if (onSyncCompleted) onSyncCompleted(res);
     } catch (err) {
@@ -817,6 +817,12 @@ function CentralizedGoogleSheetControl({
                 <div className={styles.diffMetricBox}>
                   <span className={styles.diffMetricNum}>{pullPreview.toUpdate.length}</span>
                   <span className={styles.diffMetricLabel}>Pending Orders to Update</span>
+                </div>
+                <div className={styles.diffMetricBox}>
+                  <span className={styles.diffMetricNum}>
+                    {Array.isArray(pullPreview.unchanged) ? pullPreview.unchanged.length : 0}
+                  </span>
+                  <span className={styles.diffMetricLabel}>Already in Sync (Unchanged)</span>
                 </div>
                 <div className={styles.diffMetricBox}>
                   <span className={`${styles.diffMetricNum} ${styles.diffMetricProtected}`}>

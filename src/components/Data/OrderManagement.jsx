@@ -39,6 +39,7 @@ import {
 import { useAuth } from '../AuthContext/AuthContext.jsx';
 import financeService from '../../services/financeService.js';
 import { fromCentavos, toCentavos, formatPHP } from '../../utils/financeConstants.js';
+import { computeNextSelectedOrderIds } from '../../utils/orderIgfSyncGuard.js';
 import styles from './OrderManagement.module.css';
 
 function OrderManagement() {
@@ -120,6 +121,7 @@ function OrderManagement() {
 
   // ========================================
   const [bulkDeleteModal, setBulkDeleteModal] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
   // Mobile-specific state
   const [expandedOrderId, setExpandedOrderId] = useState(null);
@@ -444,54 +446,61 @@ function OrderManagement() {
   };
 
   // Perform bulk deletion after confirmation
+  // Deleting order records from the table preserves settled Finance IGF ledger entries.
+  // To refund/reverse revenue, change an order's status to Cancelled or Returned.
   const handleBulkDelete = async () => {
-    const ordersToDelete = orders.filter(o => selectedOrders.includes(o.docId));
+    if (isBulkDeleting) return;
+    const ordersToDelete = orders.filter((o) => selectedOrders.includes(o.docId));
     if (ordersToDelete.length === 0) {
       closeBulkDeleteModal();
       return;
     }
-    const batch = writeBatch(db);
-    // Hoist product snapshot retrieval outside the loop to eliminate N+1 Firestore read storm
-    let productsSnapshot = null;
-    const hasCompletedOrder = ordersToDelete.some(o => o.orderStatus === 'Completed');
-    if (hasCompletedOrder) {
-      productsSnapshot = await getDocs(collection(db, 'products'));
-    }
 
-    for (const order of ordersToDelete) {
-      // Restore stock across products and inventory if order had deducted stock
-      if (order.stockClaimDeducted || order.claimed || order.orderStatus === 'Completed' || order.orderStatus === 'Claimed') {
-        try {
-          await syncOrderStockDeduction({ order, deduct: false });
-        } catch (stockErr) {
-          console.warn('Error restoring stock on bulk delete:', stockErr);
+    setIsBulkDeleting(true);
+    try {
+      const BATCH_SIZE = 400;
+      let preservedIgfCount = 0;
+
+      for (const order of ordersToDelete) {
+        // Restore stock across products and inventory if order had deducted stock
+        if (order.stockClaimDeducted || order.claimed || order.orderStatus === 'Completed' || order.orderStatus === 'Claimed') {
+          try {
+            await syncOrderStockDeduction({ order, deduct: false });
+          } catch (stockErr) {
+            console.warn('Error restoring stock on bulk delete:', stockErr);
+          }
+        }
+
+        if (order.igfSynced) {
+          preservedIgfCount += 1;
         }
       }
 
-      // Reverse revenue from IGF ledger if it was synced
-      if (order.igfSynced) {
-        try {
-          await financeService.reverseOrderRevenueFromIGF({
-            order,
-            user: currentUser,
-            reason: `Order #${order.orderId} bulk deleted by officer`
-          });
-        } catch (revErr) {
-          console.warn('Error reversing IGF revenue on bulk delete:', revErr);
+      for (let i = 0; i < ordersToDelete.length; i += BATCH_SIZE) {
+        const batch = writeBatch(db);
+        const chunk = ordersToDelete.slice(i, i + BATCH_SIZE);
+        for (const order of chunk) {
+          batch.delete(doc(db, 'orders', order.docId));
         }
+        await batch.commit();
       }
 
-      // Queue order deletion
-      const orderRef = doc(db, 'orders', order.docId);
-      batch.delete(orderRef);
+      setSelectedOrders([]);
+      closeBulkDeleteModal();
+      const igfNote =
+        preservedIgfCount > 0
+          ? ` Finance IGF treasury records for ${preservedIgfCount} synced order(s) were safely preserved.`
+          : '';
+      showToast(`${ordersToDelete.length} order(s) deleted.${igfNote}`, 'success');
+    } catch (error) {
+      console.error('Error bulk deleting orders:', error);
+      showToast('Error deleting selected orders. Please try again.', 'error');
+    } finally {
+      setIsBulkDeleting(false);
     }
-    await batch.commit();
-    setSelectedOrders([]);
-    closeBulkDeleteModal();
-    showToast(`${ordersToDelete.length} order(s) deleted successfully.`, 'success');
   };
 
-  // Delete all orders safely via the confirmation modal with full stock restoration & IGF reversal
+  // Delete all orders safely via the confirmation modal (preserves Finance IGF ledger)
   const handleDeleteAllOrders = () => {
     if (orders.length === 0) return;
     setSelectedOrders(orders.map((o) => o.docId));
@@ -499,14 +508,16 @@ function OrderManagement() {
   };
 
 
-  // Toggle select all visible rows
+  // Toggle select all visible rows on the current page only
   const toggleSelectAll = (e) => {
-    if (e.target.checked) {
-      const ids = orders.map((o) => o.docId);
-      setSelectedOrders(Array.from(new Set(ids)));
-    } else {
-      setSelectedOrders([]);
-    }
+    const checked = Boolean(e.target.checked);
+    setSelectedOrders((prev) =>
+      computeNextSelectedOrderIds({
+        checked,
+        paginatedOrders,
+        prevSelected: prev,
+      })
+    );
   };
 
   // Toggle individual row selection
@@ -682,13 +693,17 @@ function OrderManagement() {
       return sum + val;
     }, 0);
 
-    const syncedOrders = orders.filter((o) => o.igfSynced === true);
+    const syncedOrders = orders.filter(
+      (o) => o.igfSynced === true || (Boolean(o.igfTxRef) && !o.igfReversed)
+    );
     const syncedRevenue = syncedOrders.reduce((sum, o) => {
       const val = Number(o.productInfo?.totalPrice || o.totalPrice) || 0;
       return sum + val;
     }, 0);
 
-    const eligibleOrders = settledOrders.filter((o) => !o.igfSynced);
+    const eligibleOrders = settledOrders.filter(
+      (o) => !o.igfSynced && !(Boolean(o.igfTxRef) && !o.igfReversed)
+    );
     const eligibleRevenue = eligibleOrders.reduce((sum, o) => {
       const val = Number(o.productInfo?.totalPrice || o.totalPrice) || 0;
       return sum + val;
@@ -736,6 +751,7 @@ function OrderManagement() {
 
   // Batch sync all eligible orders to IGF
   const handleBatchSyncToIGF = async () => {
+    if (isSyncingIGF) return;
     if (igfMetrics.eligibleOrders.length === 0) {
       showToast('All completed and claimed merchandise orders are already synced to IGF.', 'info');
       return;
@@ -779,11 +795,9 @@ function OrderManagement() {
 
   // ========================================
   // DELETE ORDER
+  // Deleting an order record preserves existing Finance IGF treasury entries.
   // ========================================
   const handleDeleteOrder = async (docId, orderId, order) => {
-    
-
-
     try {
       // Restore stock across Product Catalog and Inventory if order had deducted stock
       if (order.stockClaimDeducted || order.claimed || order.orderStatus === 'Completed' || order.orderStatus === 'Claimed') {
@@ -794,23 +808,13 @@ function OrderManagement() {
         }
       }
 
-      // Reverse revenue from IGF ledger if it was synced
-      if (order.igfSynced) {
-        try {
-          await financeService.reverseOrderRevenueFromIGF({
-            order: { ...order, docId },
-            user: currentUser,
-            reason: `Order #${orderId} deleted by officer`
-          });
-        } catch (revErr) {
-          console.warn('Error reversing IGF revenue on delete:', revErr);
-        }
-      }
-
-      // Delete the order
+      // Delete the order record without wiping Finance IGF ledger entries
       await deleteDoc(doc(db, 'orders', docId));
 
-      showToast(`Order #${orderId} deleted. Stock restored to Inventory and Merchandise Management.`, 'success');
+      const igfPreservedNote = order.igfSynced
+        ? ' Finance IGF ledger record was safely preserved.'
+        : '';
+      showToast(`Order #${orderId} deleted.${igfPreservedNote}`, 'success');
     } catch (error) {
       console.error('Error deleting order:', error);
       showToast('Error deleting order. Please try again.', 'error');
@@ -1913,10 +1917,15 @@ function OrderManagement() {
   <div className={styles.modalOverlay}>
     <div className={styles.modalContent}>
       <h3>Confirm Bulk Delete</h3>
-      <p>Delete {selectedOrders.length} selected order(s)? This action cannot be undone.</p>
+      <p>
+        Delete {selectedOrders.length} selected order(s)? This removes the order record(s) from the table.
+        Existing Finance IGF treasury ledger records for already-synced orders will be preserved (use Cancelled or Returned status to issue an IGF refund/reversal).
+      </p>
       <div className={styles.modalButtons}>
-        <button className={styles.modalButtonCancel} onClick={closeBulkDeleteModal}>Cancel</button>
-        <button className={styles.modalButtonConfirm} onClick={handleBulkDelete}>Delete</button>
+        <button className={styles.modalButtonCancel} onClick={closeBulkDeleteModal} disabled={isBulkDeleting}>Cancel</button>
+        <button className={styles.modalButtonConfirm} onClick={handleBulkDelete} disabled={isBulkDeleting}>
+          {isBulkDeleting ? 'Deleting...' : 'Delete'}
+        </button>
       </div>
     </div>
   </div>

@@ -373,6 +373,146 @@ function buildSheetRowSourceKey(spreadsheetId, sheetTitle, rowIdx, docData) {
   return `${spreadsheetId}::${sheetTitle}::row${rowIdx}::${buyer}::${product}`;
 }
 
+function normalizeCompareText(val) {
+  return String(val ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function normalizeCompareVariant(val) {
+  const norm = normalizeCompareText(val);
+  if (!norm || norm === 'n/a' || norm === 'na' || norm === 'none' || norm === '-') return 'n/a';
+  return norm;
+}
+
+function normalizeCompareRef(val) {
+  const norm = normalizeCompareText(val);
+  if (!norm || norm === 'n/a' || norm === 'na' || norm === 'none' || norm === '-') return '';
+  return norm;
+}
+
+function canonicalizeCompareProductName(rawName) {
+  const transformer = ordersMapping?.transformers?.['productInfo.productName'];
+  const transformed =
+    typeof transformer === 'function' ? transformer(rawName) : String(rawName ?? '').trim();
+  const norm = normalizeCompareText(transformed);
+  return norm || 'n/a';
+}
+
+export function buildOrderComparisonKeys(order) {
+  if (!order || typeof order !== 'object') return [];
+  const product = canonicalizeCompareProductName(
+    order?.productInfo?.productName ?? order?.productName ?? ''
+  );
+  const qty = Math.max(1, Number(order?.productInfo?.quantity ?? order?.quantity) || 1);
+  const rawTotal = Number(order?.productInfo?.totalPrice ?? order?.totalPrice ?? 0);
+  const totalCents = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.round(rawTotal * 100) : 0;
+
+  const refNum = normalizeCompareRef(order?.paymentInfo?.referenceNumber);
+  const schoolID = normalizeCompareText(order?.customerInfo?.schoolID);
+  const email = normalizeCompareText(order?.customerInfo?.email);
+  const rawName = normalizeCompareText(order?.customerInfo?.fullName);
+  const fullName = rawName && rawName !== 'anonymous customer' ? rawName : '';
+
+  const keys = [];
+  if (refNum) keys.push(`ref:${refNum}|${product}|${qty}|${totalCents}`);
+  if (schoolID) keys.push(`sid:${schoolID}|${product}|${qty}|${totalCents}`);
+  if (email) keys.push(`email:${email}|${product}|${qty}|${totalCents}`);
+  if (fullName) keys.push(`name:${fullName}|${product}|${qty}|${totalCents}`);
+  return keys;
+}
+
+function areOrderVariantsCompatible(orderA, orderB) {
+  const sizeA = normalizeCompareVariant(orderA?.productInfo?.size);
+  const sizeB = normalizeCompareVariant(orderB?.productInfo?.size);
+  const colorA = normalizeCompareVariant(orderA?.productInfo?.color);
+  const colorB = normalizeCompareVariant(orderB?.productInfo?.color);
+  const sizeOk = sizeA === sizeB || sizeA === 'n/a' || sizeB === 'n/a';
+  const colorOk = colorA === colorB || colorA === 'n/a' || colorB === 'n/a';
+  return sizeOk && colorOk;
+}
+
+function hasOrderRecordingDiff(existing, incoming, activeMappings = {}) {
+  const mappedPaths = new Set(Object.keys(activeMappings || {}));
+  const checkIfMapped = (fieldPath) => mappedPaths.size === 0 || mappedPaths.has(fieldPath);
+
+  const textFields = [
+    ['customerInfo.fullName', existing?.customerInfo?.fullName, incoming?.customerInfo?.fullName],
+    ['customerInfo.email', existing?.customerInfo?.email, incoming?.customerInfo?.email],
+    ['customerInfo.phoneNumber', existing?.customerInfo?.phoneNumber, incoming?.customerInfo?.phoneNumber],
+    ['customerInfo.schoolID', existing?.customerInfo?.schoolID, incoming?.customerInfo?.schoolID],
+    ['customerInfo.bachelorDegree', existing?.customerInfo?.bachelorDegree, incoming?.customerInfo?.bachelorDegree],
+    ['customerInfo.section', existing?.customerInfo?.section, incoming?.customerInfo?.section],
+    ['customerInfo.address', existing?.customerInfo?.address, incoming?.customerInfo?.address],
+  ];
+
+  for (const [path, curVal, nextVal] of textFields) {
+    if (!checkIfMapped(path)) continue;
+    const normCur = normalizeCompareText(curVal);
+    const normNext = normalizeCompareText(nextVal);
+    // Do not flag empty incoming cells that didn't populate a field
+    if (normNext && normCur !== normNext) return true;
+  }
+
+  if (checkIfMapped('productInfo.productName')) {
+    const curProd = canonicalizeCompareProductName(existing?.productInfo?.productName);
+    const nextProd = canonicalizeCompareProductName(incoming?.productInfo?.productName);
+    if (nextProd !== 'n/a' && curProd !== nextProd) return true;
+  }
+  if (checkIfMapped('productInfo.size')) {
+    const curSize = normalizeCompareVariant(existing?.productInfo?.size);
+    const nextSize = normalizeCompareVariant(incoming?.productInfo?.size);
+    if (nextSize !== 'n/a' && curSize !== nextSize) return true;
+  }
+  if (checkIfMapped('productInfo.color')) {
+    const curColor = normalizeCompareVariant(existing?.productInfo?.color);
+    const nextColor = normalizeCompareVariant(incoming?.productInfo?.color);
+    if (nextColor !== 'n/a' && curColor !== nextColor) return true;
+  }
+  if (checkIfMapped('productInfo.quantity')) {
+    const curQty = Math.max(1, Number(existing?.productInfo?.quantity) || 1);
+    const nextQty = Math.max(1, Number(incoming?.productInfo?.quantity) || 1);
+    if (curQty !== nextQty) return true;
+  }
+  if (checkIfMapped('productInfo.pricePerUnit')) {
+    const curUnit = Math.round((Number(existing?.productInfo?.pricePerUnit) || 0) * 100);
+    const nextUnit = Math.round((Number(incoming?.productInfo?.pricePerUnit) || 0) * 100);
+    if (nextUnit > 0 && curUnit !== nextUnit) return true;
+  }
+  if (checkIfMapped('productInfo.totalPrice')) {
+    const curTotal = Math.round((Number(existing?.productInfo?.totalPrice) || 0) * 100);
+    const nextTotal = Math.round((Number(incoming?.productInfo?.totalPrice) || 0) * 100);
+    if (curTotal !== nextTotal) return true;
+  }
+  if (checkIfMapped('paymentInfo.paymentMethod')) {
+    const curMethod = normalizeCompareText(existing?.paymentInfo?.paymentMethod || 'Cash');
+    const nextMethod = normalizeCompareText(incoming?.paymentInfo?.paymentMethod || 'Cash');
+    if (curMethod !== nextMethod) return true;
+  }
+  if (checkIfMapped('paymentInfo.referenceNumber')) {
+    const curRef = normalizeCompareRef(existing?.paymentInfo?.referenceNumber);
+    const nextRef = normalizeCompareRef(incoming?.paymentInfo?.referenceNumber);
+    if (nextRef && curRef !== nextRef) return true;
+  }
+  if (checkIfMapped('orderStatus')) {
+    const curStatus = sanitizeRecordingOnlyStatus(existing?.orderStatus);
+    const nextStatus = sanitizeRecordingOnlyStatus(incoming?.orderStatus);
+    if (curStatus !== nextStatus) return true;
+  }
+
+  return false;
+}
+
+function areSheetRowsEqual(existingRowCells = [], nextRowCells = []) {
+  for (let i = 0; i < nextRowCells.length; i += 1) {
+    const cur = String(existingRowCells[i] ?? '').trim();
+    const next = String(nextRowCells[i] ?? '').trim();
+    if (cur !== next) return false;
+  }
+  return true;
+}
+
 function extractRowIndexFromSourceKey(sheetSourceKey, spreadsheetId, sheetTitle, maxRows) {
   if (!sheetSourceKey || typeof sheetSourceKey !== 'string') return -1;
   const prefix = `${spreadsheetId}::${sheetTitle}::row`;
@@ -526,6 +666,7 @@ function parseArrayRowToOrderDoc(rowCells, headers, columnMappings, nextSequence
   return {
     docData,
     rawSheetStatus,
+    rawOrderId: rawId,
     autoGeneratedId,
   };
 }
@@ -939,6 +1080,10 @@ export function createCentralizedOrderSheetOrchestrator({
       const existingOrders = ordersRepo ? await ordersRepo.listAll() : [];
       const existingById = new Map();
       const existingBySourceKey = new Map();
+      const existingByFingerprint = new Map();
+      const getOrderIdentity = (order) =>
+        order?.docId || String(order?.orderId || '').trim().toUpperCase();
+
       for (const order of existingOrders) {
         if (order?.orderId) {
           existingById.set(String(order.orderId).trim().toUpperCase(), order);
@@ -946,13 +1091,35 @@ export function createCentralizedOrderSheetOrchestrator({
         if (order?.sheetSourceKey) {
           existingBySourceKey.set(order.sheetSourceKey, order);
         }
+        for (const fpKey of buildOrderComparisonKeys(order)) {
+          if (!existingByFingerprint.has(fpKey)) {
+            existingByFingerprint.set(fpKey, []);
+          }
+          existingByFingerprint.get(fpKey).push(order);
+        }
       }
 
       const nextSequenceRef = { value: getMaxOrdDbSequence(existingOrders) + 1 };
       const seenSheetIds = new Set();
+      const matchedExistingIdentities = new Set();
+
+      const findUnmatchedExistingByFingerprint = (docData) => {
+        for (const fpKey of buildOrderComparisonKeys(docData)) {
+          const candidates = existingByFingerprint.get(fpKey) || [];
+          for (const candidate of candidates) {
+            const candidateIdentity = getOrderIdentity(candidate);
+            if (matchedExistingIdentities.has(candidateIdentity)) continue;
+            if (areOrderVariantsCompatible(candidate, docData)) {
+              return candidate;
+            }
+          }
+        }
+        return null;
+      };
 
       const toCreate = [];
       const toUpdate = [];
+      const unchanged = [];
       const protectedConflicts = [];
       const skippedRows = [];
 
@@ -971,7 +1138,7 @@ export function createCentralizedOrderSheetOrchestrator({
           return;
         }
 
-        const { docData, rawSheetStatus, autoGeneratedId } = parsed;
+        const { docData, rawSheetStatus, rawOrderId, autoGeneratedId } = parsed;
         const rowSourceKey = buildSheetRowSourceKey(
           activeSettings.spreadsheetId,
           activeSettings.sheetTitle,
@@ -980,16 +1147,46 @@ export function createCentralizedOrderSheetOrchestrator({
         );
 
         let effectiveAutoGenerated = autoGeneratedId;
-        if (autoGeneratedId) {
+        let matchedExisting = null;
+
+        // 1. Direct match by valid Order ID (or exact raw Order ID already stored in Commerce Hub)
+        if (!autoGeneratedId) {
+          const byValidId = existingById.get(docData.orderId.toUpperCase());
+          if (byValidId && !matchedExistingIdentities.has(getOrderIdentity(byValidId))) {
+            matchedExisting = byValidId;
+          }
+        } else if (rawOrderId) {
+          const byRawId = existingById.get(rawOrderId.toUpperCase());
+          if (byRawId && !matchedExistingIdentities.has(getOrderIdentity(byRawId))) {
+            matchedExisting = byRawId;
+          }
+        }
+
+        // 2. Match by prior row-level sheetSourceKey (when sheet row has no valid ORD-DB ID)
+        if (!matchedExisting && autoGeneratedId) {
           const priorImported = existingBySourceKey.get(rowSourceKey);
-          const priorKey = priorImported?.orderId
-            ? String(priorImported.orderId).trim().toUpperCase()
-            : '';
-          if (priorImported && priorKey && !seenSheetIds.has(priorKey)) {
-            docData.orderId = priorImported.orderId;
+          if (
+            priorImported &&
+            !matchedExistingIdentities.has(getOrderIdentity(priorImported))
+          ) {
+            matchedExisting = priorImported;
+          }
+        }
+
+        // 3. Content-based comparison match (prevents duplicating existing App orders when
+        //    sheet rows have blank/non-standard IDs like "Order 01" or shifted row indices)
+        if (!matchedExisting && autoGeneratedId) {
+          matchedExisting = findUnmatchedExistingByFingerprint(docData);
+        }
+
+        if (matchedExisting) {
+          const priorKey = String(matchedExisting.orderId || '').trim().toUpperCase();
+          if (autoGeneratedId && priorKey && !seenSheetIds.has(priorKey)) {
+            docData.orderId = matchedExisting.orderId;
             nextSequenceRef.value -= 1;
             effectiveAutoGenerated = false;
           }
+          matchedExistingIdentities.add(getOrderIdentity(matchedExisting));
         }
 
         docData.sheetSourceKey = rowSourceKey;
@@ -1001,10 +1198,11 @@ export function createCentralizedOrderSheetOrchestrator({
           nextSequenceRef.value += 1;
           normalizedKey = docData.orderId.toUpperCase();
           effectiveAutoGenerated = true;
+          matchedExisting = null;
         }
         seenSheetIds.add(normalizedKey);
 
-        const existing = existingById.get(normalizedKey);
+        const existing = matchedExisting || existingById.get(normalizedKey);
         if (!existing) {
           toCreate.push({
             ...docData,
@@ -1014,9 +1212,12 @@ export function createCentralizedOrderSheetOrchestrator({
           return;
         }
 
+        matchedExistingIdentities.add(getOrderIdentity(existing));
+
         if (isProtectedCommerceOrder(existing)) {
           protectedConflicts.push({
             orderId: existing.orderId,
+            docId: existing.docId,
             sheetRowNumber: rowIdx + 2,
             _sheetRowIndex: rowIdx,
             appStatus: existing.orderStatus,
@@ -1029,11 +1230,33 @@ export function createCentralizedOrderSheetOrchestrator({
           return;
         }
 
-        // Existing unfulfilled order -> merge recording fields while keeping IGF & claim state untouched
+        // Compare recording fields: skip rewriting already-identical orders!
+        if (!hasOrderRecordingDiff(existing, docData, activeMappings)) {
+          unchanged.push({
+            ...existing,
+            sheetSourceKey: rowSourceKey,
+            _sheetRowIndex: rowIdx,
+          });
+          return;
+        }
+
+        // Existing unfulfilled order with genuine changes -> merge recording fields while keeping IGF & claim state untouched
+        const mergedProductInfo = {
+          ...(existing.productInfo || {}),
+          ...(docData.productInfo || {}),
+        };
+        if (
+          canonicalizeCompareProductName(existing?.productInfo?.productName) ===
+            canonicalizeCompareProductName(docData?.productInfo?.productName) &&
+          existing?.productInfo?.productName
+        ) {
+          mergedProductInfo.productName = existing.productInfo.productName;
+        }
+
         const mergedUpdate = {
           ...existing,
           customerInfo: { ...(existing.customerInfo || {}), ...(docData.customerInfo || {}) },
-          productInfo: { ...(existing.productInfo || {}), ...(docData.productInfo || {}) },
+          productInfo: mergedProductInfo,
           paymentInfo: { ...(existing.paymentInfo || {}), ...(docData.paymentInfo || {}) },
           orderStatus: docData.orderStatus,
           sheetSourceKey: rowSourceKey,
@@ -1053,6 +1276,7 @@ export function createCentralizedOrderSheetOrchestrator({
         totalSheetRows: rows.length,
         toCreate,
         toUpdate,
+        unchanged,
         protectedConflicts,
         skippedRows,
       };
@@ -1101,6 +1325,7 @@ export function createCentralizedOrderSheetOrchestrator({
 
       return {
         ...upsertStats,
+        unchangedCount: Array.isArray(preview.unchanged) ? preview.unchanged.length : 0,
         protectedCount: preview.protectedConflicts.length,
         lastSyncedAt: nowIso,
       };
@@ -1141,6 +1366,35 @@ export function createCentralizedOrderSheetOrchestrator({
         const sourceKeyBackfills = [];
         const claimedSheetRows = new Set(sheetRowIndexByOrderId.values());
 
+        // Build content-fingerprint index over existing unclaimed sheet rows so
+        // Push NEVER appends duplicates when a sheet lacks Order IDs or was reordered
+        const sheetRowQueueByFingerprint = new Map();
+        const throwawaySeq = { value: 1 };
+        rows.forEach((rowCells, rIdx) => {
+          if (claimedSheetRows.has(rIdx)) return;
+          const parsed = parseArrayRowToOrderDoc(rowCells, effectiveHeaders, activeMappings, throwawaySeq);
+          if (!parsed || parsed.skippedReason) return;
+          for (const fpKey of buildOrderComparisonKeys(parsed.docData)) {
+            if (!sheetRowQueueByFingerprint.has(fpKey)) {
+              sheetRowQueueByFingerprint.set(fpKey, []);
+            }
+            sheetRowQueueByFingerprint.get(fpKey).push({ rIdx, docData: parsed.docData });
+          }
+        });
+
+        const matchUnclaimedSheetRowByFingerprint = (order) => {
+          for (const fpKey of buildOrderComparisonKeys(order)) {
+            const candidates = sheetRowQueueByFingerprint.get(fpKey) || [];
+            for (const cand of candidates) {
+              if (claimedSheetRows.has(cand.rIdx)) continue;
+              if (areOrderVariantsCompatible(order, cand.docData)) {
+                return cand.rIdx;
+              }
+            }
+          }
+          return -1;
+        };
+
         for (const order of allOrders) {
           const key = String(order?.orderId || '')
             .trim()
@@ -1157,20 +1411,26 @@ export function createCentralizedOrderSheetOrchestrator({
             );
             if (sourceIdx >= 0 && !claimedSheetRows.has(sourceIdx)) {
               rIdx = sourceIdx;
-              claimedSheetRows.add(sourceIdx);
             }
+          }
+          if (rIdx < 0) {
+            rIdx = matchUnclaimedSheetRowByFingerprint(order);
           }
 
           if (rIdx >= 0) {
-            rowUpdates.push({
-              rowIndex: rIdx,
-              values: mergeOrderIntoSheetRow(
-                order,
-                effectiveHeaders,
-                activeMappings,
-                rows[rIdx] || []
-              ),
-            });
+            claimedSheetRows.add(rIdx);
+            const nextValues = mergeOrderIntoSheetRow(
+              order,
+              effectiveHeaders,
+              activeMappings,
+              rows[rIdx] || []
+            );
+            if (!areSheetRowsEqual(rows[rIdx] || [], nextValues)) {
+              rowUpdates.push({
+                rowIndex: rIdx,
+                values: nextValues,
+              });
+            }
           } else {
             const newRowIdx = rows.length + appendRows.length;
             appendRows.push(
@@ -1274,6 +1534,19 @@ export function createCentralizedOrderSheetOrchestrator({
             rows.length
           );
         }
+        if (matchedRowIdx < 0) {
+          const orderKeys = new Set(buildOrderComparisonKeys(order));
+          const throwawaySeq = { value: 1 };
+          for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+            const parsed = parseArrayRowToOrderDoc(rows[rIdx], effectiveHeaders, activeMappings, throwawaySeq);
+            if (!parsed || parsed.skippedReason) continue;
+            const rowKeys = buildOrderComparisonKeys(parsed.docData);
+            if (rowKeys.some((k) => orderKeys.has(k)) && areOrderVariantsCompatible(order, parsed.docData)) {
+              matchedRowIdx = rIdx;
+              break;
+            }
+          }
+        }
 
         const rowUpdates = [];
         const appendRows = [];
@@ -1351,6 +1624,7 @@ export function createCentralizedOrderSheetOrchestrator({
         for (const importedItem of [
           ...preview.toCreate,
           ...preview.toUpdate,
+          ...(preview.unchanged || []),
           ...preview.protectedConflicts,
         ]) {
           if (typeof importedItem._sheetRowIndex === 'number' && importedItem.orderId) {
@@ -1378,6 +1652,34 @@ export function createCentralizedOrderSheetOrchestrator({
         const sourceKeyBackfills = [];
         const claimedSheetRows = new Set(sheetRowIndexByOrderId.values());
 
+        // Content-fingerprint fallback for any unclaimed sheet rows
+        const sheetRowQueueByFingerprint = new Map();
+        const throwawaySeq = { value: 1 };
+        rows.forEach((rowCells, rIdx) => {
+          if (claimedSheetRows.has(rIdx)) return;
+          const parsed = parseArrayRowToOrderDoc(rowCells, effectiveHeaders, activeMappings, throwawaySeq);
+          if (!parsed || parsed.skippedReason) return;
+          for (const fpKey of buildOrderComparisonKeys(parsed.docData)) {
+            if (!sheetRowQueueByFingerprint.has(fpKey)) {
+              sheetRowQueueByFingerprint.set(fpKey, []);
+            }
+            sheetRowQueueByFingerprint.get(fpKey).push({ rIdx, docData: parsed.docData });
+          }
+        });
+
+        const matchUnclaimedSheetRowByFingerprint = (order) => {
+          for (const fpKey of buildOrderComparisonKeys(order)) {
+            const candidates = sheetRowQueueByFingerprint.get(fpKey) || [];
+            for (const cand of candidates) {
+              if (claimedSheetRows.has(cand.rIdx)) continue;
+              if (areOrderVariantsCompatible(order, cand.docData)) {
+                return cand.rIdx;
+              }
+            }
+          }
+          return -1;
+        };
+
         for (const order of allOrdersAfter) {
           const key = String(order?.orderId || '')
             .trim()
@@ -1394,20 +1696,26 @@ export function createCentralizedOrderSheetOrchestrator({
             );
             if (sourceIdx >= 0 && !claimedSheetRows.has(sourceIdx)) {
               rIdx = sourceIdx;
-              claimedSheetRows.add(sourceIdx);
             }
+          }
+          if (rIdx < 0) {
+            rIdx = matchUnclaimedSheetRowByFingerprint(order);
           }
 
           if (rIdx >= 0) {
-            rowUpdates.push({
-              rowIndex: rIdx,
-              values: mergeOrderIntoSheetRow(
-                order,
-                effectiveHeaders,
-                activeMappings,
-                rows[rIdx] || []
-              ),
-            });
+            claimedSheetRows.add(rIdx);
+            const nextValues = mergeOrderIntoSheetRow(
+              order,
+              effectiveHeaders,
+              activeMappings,
+              rows[rIdx] || []
+            );
+            if (!areSheetRowsEqual(rows[rIdx] || [], nextValues)) {
+              rowUpdates.push({
+                rowIndex: rIdx,
+                values: nextValues,
+              });
+            }
           } else {
             const newRowIdx = rows.length + appendRows.length;
             appendRows.push(
@@ -1465,6 +1773,7 @@ export function createCentralizedOrderSheetOrchestrator({
         return {
           createdInApp: upsertStats.created,
           updatedInApp: upsertStats.updated,
+          unchangedInApp: Array.isArray(preview.unchanged) ? preview.unchanged.length : 0,
           protectedCount: preview.protectedConflicts.length,
           updatedInSheet: rowUpdates.length,
           appendedToSheet: appendRows.length,

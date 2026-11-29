@@ -22,6 +22,7 @@
     "test:death-aid": "node scripts/death-aid-check.mjs",
     "test:order-status": "node scripts/order-status-check.mjs",
     "test:centralized-sheet": "node scripts/centralized-order-sheet-check.mjs",
+    "test:order-sync-igf": "node scripts/order-sync-igf-bugs-tdd.mjs",
     "test:sheet-diag": "node scripts/diagnose-sheet-sync.mjs",
     "test:map-2d": "node scripts/campus-map-2d-check.mjs",
     "test:igp-projects": "node scripts/igp-projects-check.mjs",

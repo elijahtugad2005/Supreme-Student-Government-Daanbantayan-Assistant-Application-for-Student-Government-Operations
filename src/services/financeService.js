@@ -43,6 +43,10 @@ import {
   inferOrderStorageLocation,
   notifyFinanceUpdated,
 } from '../utils/financeLedgerReconciliation.js';
+import {
+  hasActiveOrderIgfCredit,
+  filterEligibleOrdersForIgfBatch,
+} from '../utils/orderIgfSyncGuard.js';
 import { computeNextAllocationSpentCentavos } from '../utils/ledgerTxFormHelpers.js';
 
 const BACKEND_URL =
@@ -1369,15 +1373,70 @@ export const financeService = {
    */
   async syncOrderRevenueToIGF({ order, user, notes = '' }) {
     if (!order) throw new Error('Order is required.');
-    if (order.igfSynced) {
+    if (order.igfSynced && !order.igfReversed) {
       return { success: true, alreadySynced: true, refNumber: order.igfTxRef };
+    }
+
+    const orderDocId = order.docId || order.id;
+    const safeOrderId = String(order.orderId || '').trim();
+
+    // Ledger-level idempotency check: prevent ghost double-crediting even if
+    // order.igfSynced was reset or a duplicate doc shares the same orderId.
+    try {
+      const candidateTxs = [];
+      const seenTxIds = new Set();
+      if (safeOrderId) {
+        const byOrderIdSnap = await getDocs(
+          query(collection(db, COLLECTIONS.TRANSACTIONS), where('orderId', '==', safeOrderId))
+        );
+        byOrderIdSnap.docs.forEach((d) => {
+          if (!seenTxIds.has(d.id)) {
+            seenTxIds.add(d.id);
+            candidateTxs.push({ id: d.id, ...d.data() });
+          }
+        });
+      }
+      if (orderDocId) {
+        const byDocIdSnap = await getDocs(
+          query(collection(db, COLLECTIONS.TRANSACTIONS), where('orderDocId', '==', orderDocId))
+        );
+        byDocIdSnap.docs.forEach((d) => {
+          if (!seenTxIds.has(d.id)) {
+            seenTxIds.add(d.id);
+            candidateTxs.push({ id: d.id, ...d.data() });
+          }
+        });
+      }
+
+      const ledgerGuard = hasActiveOrderIgfCredit(order, candidateTxs);
+      if (ledgerGuard.alreadyCredited) {
+        if (orderDocId) {
+          await updateDoc(doc(db, 'orders', orderDocId), {
+            igfSynced: true,
+            igfReversed: false,
+            ...(ledgerGuard.existingRefNumber ? { igfTxRef: ledgerGuard.existingRefNumber } : {}),
+            ...(ledgerGuard.existingAmountCentavos > 0
+              ? { igfAmountCentavos: ledgerGuard.existingAmountCentavos }
+              : {}),
+            updatedAt: new Date().toISOString(),
+          }).catch(() => {});
+        }
+        return {
+          success: true,
+          alreadySynced: true,
+          refNumber: ledgerGuard.existingRefNumber || order.igfTxRef,
+          amountCentavos: ledgerGuard.existingAmountCentavos,
+        };
+      }
+    } catch (guardErr) {
+      console.warn('[financeService] Ledger idempotency pre-check warning:', guardErr);
     }
 
     const rawAmount = Number(order.productInfo?.totalPrice || order.totalPrice || 0);
     const amountCentavos = toCentavos(rawAmount);
 
     if (amountCentavos <= 0) {
-      const orderRef = doc(db, 'orders', order.docId || order.id);
+      const orderRef = doc(db, 'orders', orderDocId);
       await updateDoc(orderRef, {
         igfSynced: true,
         igfSyncedAt: new Date().toISOString(),
@@ -1389,7 +1448,6 @@ export const financeService = {
 
     return await runTransaction(db, async (transaction) => {
       // 1. Transaction-level idempotency lock on order document
-      const orderDocId = order.docId || order.id;
       const orderRef = doc(db, 'orders', orderDocId);
       const orderSnap = await transaction.get(orderRef);
       if (orderSnap.exists()) {
@@ -1502,12 +1560,17 @@ export const financeService = {
   async batchSyncOrderRevenueToIGF({ orders, user, notes = '' }) {
     if (!orders || !orders.length) return { success: true, count: 0, totalCentavos: 0 };
 
-    const eligibleOrders = orders.filter(
-      (o) =>
-        !o.igfSynced &&
-        o.orderStatus !== 'Cancelled' &&
-        (o.claimed || o.orderStatus === 'Completed' || o.orderStatus === 'Paid')
-    );
+    let igfLedgerTxs = [];
+    try {
+      const igfSnap = await getDocs(
+        query(collection(db, COLLECTIONS.TRANSACTIONS), where('fundAccountId', '==', 'fund_igf_main'))
+      );
+      igfLedgerTxs = igfSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } catch (err) {
+      console.warn('[financeService] Unable to pre-load IGF ledger for batch dedup:', err);
+    }
+
+    const eligibleOrders = filterEligibleOrdersForIgfBatch(orders, igfLedgerTxs);
 
     let count = 0;
     let totalCentavos = 0;
