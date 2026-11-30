@@ -64,6 +64,7 @@ export function DocumentPreviewWidget({
   mobileHeightVh = 38,
   onChangeMobileHeightVh,
   isResizing = false,
+  title = 'Document Preview Widget',
 }) {
   const { theme } = useTheme();
   const isClassic = theme === 'dark';
@@ -291,7 +292,7 @@ export function DocumentPreviewWidget({
         <div className={styles.widgetTitleGroup}>
           <HiDocumentText className={styles.widgetIcon} aria-hidden="true" />
           <div className={styles.widgetTitleBlock}>
-            <span className={styles.widgetTitle}>Document Preview Widget</span>
+            <span className={styles.widgetTitle}>{title}</span>
             <span className={styles.widgetSubtitle}>
               {selectedDoc
                 ? `${selectedDoc.originalFileName || selectedDoc.title}${

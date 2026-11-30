@@ -58,6 +58,7 @@
     "test:analytics": "node scripts/analytics-bugs-tdd.mjs",
     "test:post-deploy": "node scripts/post-deploy-hardening-tdd.mjs",
     "test:preview-blob": "node scripts/preview-blob-revocation-tdd.mjs",
+    "test:ppmp-inspector-preview": "node scripts/ppmp-inspector-preview-tdd.mjs",
     "test:telegram": "node scripts/telegram-publishing-tdd.mjs",
     "test:auth-rbac": "node scripts/auth-rbac-tdd.mjs",
     "test:security-hardening": "node scripts/security-hardening-tdd.mjs",

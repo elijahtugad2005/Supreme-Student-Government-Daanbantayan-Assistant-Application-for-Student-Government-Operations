@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useFinance } from '../FinanceContext/FinanceProvider.jsx';
 import { useAuth } from '../AuthContext/AuthContext.jsx';
 import usePermissions from '../../hooks/usePermissions.js';
@@ -13,7 +13,12 @@ import {
   toCentavos,
 } from '../../utils/financeConstants.js';
 import styles from './PPMPInspectorDrawer.module.css';
-import { getDocument, getDocumentUrl } from '../../services/documentService.js';
+import { getDocument, subscribeToDocuments } from '../../services/documentService.js';
+import { DocumentPreviewWidget } from '../BudgetForm/DocumentPreviewWidget.jsx';
+import {
+  extractPpmpResolutionDocId,
+  resolveAttachedPpmpDocument,
+} from '../../utils/ppmpDocumentPreviewHelpers.js';
 import {
   HiX,
   HiLightningBolt,
@@ -24,6 +29,8 @@ import {
   HiUser,
   HiTrash,
   HiExclamationCircle,
+  HiEye,
+  HiEyeOff,
 } from 'react-icons/hi';
 import {
   Landmark,
@@ -64,6 +71,95 @@ const PPMPInspectorDrawer = ({ item, onClose }) => {
   const [approvalResolution, setApprovalResolution] = useState(item.resolution || '');
   const [isApproving, setIsApproving] = useState(false);
   const [approveError, setApproveError] = useState(null);
+
+  // Attached Resolution / Document Preview Reader state (reuses bug-fixed DocumentPreviewWidget)
+  const linkedDocId = useMemo(() => extractPpmpResolutionDocId(item), [item]);
+  const [repoDocuments, setRepoDocuments] = useState([]);
+  const [directLinkedDoc, setDirectLinkedDoc] = useState(null);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
+  const [previewWidthPct, setPreviewWidthPct] = useState(52);
+  const [mobilePreviewHeightVh, setMobilePreviewHeightVh] = useState(42);
+  const [selectedDocId, setSelectedDocId] = useState(linkedDocId);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 960 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setIsMobileViewport(window.innerWidth < 960);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Subscribe to Documents repository while Inspector is open so linked & legacy resolutions resolve live
+  useEffect(() => {
+    let unsub = () => {};
+    try {
+      unsub = subscribeToDocuments(
+        (rows) => setRepoDocuments(rows || []),
+        () => setRepoDocuments([])
+      );
+    } catch {
+      setRepoDocuments([]);
+    }
+    return () => unsub();
+  }, []);
+
+  // Direct lookup fallback when linkedDocId exists before repository stream populates
+  useEffect(() => {
+    let alive = true;
+    setDirectLinkedDoc(null);
+    if (!linkedDocId) return undefined;
+    getDocument(linkedDocId)
+      .then((doc) => {
+        if (alive && doc) setDirectLinkedDoc(doc);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [linkedDocId]);
+
+  const mergedDocuments = useMemo(() => {
+    if (!directLinkedDoc) return repoDocuments;
+    if (repoDocuments.some((d) => d?.id === directLinkedDoc.id)) return repoDocuments;
+    return [directLinkedDoc, ...repoDocuments];
+  }, [repoDocuments, directLinkedDoc]);
+
+  const attachedDoc = useMemo(
+    () => resolveAttachedPpmpDocument(item, mergedDocuments),
+    [item, mergedDocuments]
+  );
+
+  // Reset reader selection whenever inspecting a different PPMP package
+  useEffect(() => {
+    setSelectedDocId(attachedDoc?.id || linkedDocId || null);
+    setIsPreviewOpen(false);
+    setIsPreviewExpanded(false);
+  }, [item.id]);
+
+  // Sync resolved attached document ID once repository or direct lookup resolves
+  useEffect(() => {
+    if (attachedDoc?.id && !selectedDocId) {
+      setSelectedDocId(attachedDoc.id);
+    }
+  }, [attachedDoc?.id, selectedDocId]);
+
+  const handleToggleResolutionPreview = useCallback(() => {
+    setIsPreviewOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        const targetId = attachedDoc?.id || linkedDocId || selectedDocId || null;
+        if (targetId) setSelectedDocId(targetId);
+      } else {
+        setIsPreviewExpanded(false);
+      }
+      return next;
+    });
+  }, [attachedDoc?.id, linkedDocId, selectedDocId]);
+
+  const hasAttachedResolution = Boolean(attachedDoc || linkedDocId);
 
   // Target Fund Account Telemetry (SSG Fiscal Budget or FSG Remittance)
   const targetFundAccountId = item.fundAccountId || (item.isFSG ? 'fund_fsg_remittance' : 'fund_fiscal_year_budget');
@@ -250,9 +346,68 @@ const PPMPInspectorDrawer = ({ item, onClose }) => {
 
   const subItems = item.approvedLineItems || [];
 
+  const showDesktopOrExpandedPreview = isPreviewOpen && (!isMobileViewport || isPreviewExpanded);
+  const showMobilePreview = isPreviewOpen && isMobileViewport && !isPreviewExpanded;
+
   return (
     <div className={styles.drawerBackdrop} onClick={onClose}>
+      {/* Desktop Side-by-Side / Fullscreen Attached Resolution Reader */}
+      {showDesktopOrExpandedPreview && (
+        <div
+          className={`${styles.inspectorPreviewPane} ${
+            isPreviewExpanded ? styles.inspectorPreviewExpanded : ''
+          }`}
+          style={isPreviewExpanded ? undefined : { width: `${previewWidthPct}vw` }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <DocumentPreviewWidget
+            title="Attached Resolution"
+            documents={mergedDocuments}
+            selectedDocId={selectedDocId || attachedDoc?.id || linkedDocId || null}
+            linkedDocId={attachedDoc?.id || linkedDocId || null}
+            onSelectDoc={(d) => setSelectedDocId(d?.id || null)}
+            isExpanded={isPreviewExpanded}
+            onToggleExpand={() => setIsPreviewExpanded((v) => !v)}
+            onClose={() => {
+              setIsPreviewOpen(false);
+              setIsPreviewExpanded(false);
+            }}
+            isMobile={isMobileViewport}
+            widthPct={previewWidthPct}
+            onChangeWidthPct={setPreviewWidthPct}
+            mobileHeightVh={mobilePreviewHeightVh}
+            onChangeMobileHeightVh={setMobilePreviewHeightVh}
+          />
+        </div>
+      )}
+
+      {!isPreviewExpanded && (
       <aside className={styles.drawerPanel} onClick={(e) => e.stopPropagation()}>
+        {/* Mobile Collapsible Attached Resolution Reader */}
+        {showMobilePreview && (
+          <div
+            className={styles.inspectorMobilePreview}
+            style={{ height: `${mobilePreviewHeightVh}vh` }}
+          >
+            <DocumentPreviewWidget
+              title="Attached Resolution"
+              documents={mergedDocuments}
+              selectedDocId={selectedDocId || attachedDoc?.id || linkedDocId || null}
+              linkedDocId={attachedDoc?.id || linkedDocId || null}
+              onSelectDoc={(d) => setSelectedDocId(d?.id || null)}
+              isExpanded={isPreviewExpanded}
+              onToggleExpand={() => setIsPreviewExpanded((v) => !v)}
+              onClose={() => {
+                setIsPreviewOpen(false);
+                setIsPreviewExpanded(false);
+              }}
+              isMobile
+              mobileHeightVh={mobilePreviewHeightVh}
+              onChangeMobileHeightVh={setMobilePreviewHeightVh}
+            />
+          </div>
+        )}
+
         {/* Drawer Header */}
         <header className={styles.drawerHeader}>
           <div className={styles.headerLeft}>
@@ -266,27 +421,48 @@ const PPMPInspectorDrawer = ({ item, onClose }) => {
               </span>
             </div>
             <h2 className={styles.drawerTitle}>{item.eventName}</h2>
-            <p className={styles.drawerSubtitle}>
-              {item.committee || 'General'} •{' '}
-              {item.resolutionDocumentId ? (
+            <div className={styles.drawerSubtitleRow}>
+              <p className={styles.drawerSubtitle}>
+                {item.committee || 'General'} •{' '}
+                {hasAttachedResolution ? (
+                  <button
+                    type="button"
+                    className={styles.resolutionLinkBtn}
+                    title={
+                      isPreviewOpen
+                        ? 'Hide the attached resolution reader'
+                        : 'Read the attached resolution document inline'
+                    }
+                    onClick={handleToggleResolutionPreview}
+                  >
+                    Resolution: {item.resolution || attachedDoc?.documentNumber || attachedDoc?.title || 'View Document'}
+                  </button>
+                ) : item.resolution ? `Resolution: ${item.resolution}` : 'Approved Allocation'}
+              </p>
+              {(hasAttachedResolution || mergedDocuments.length > 0) && (
                 <button
                   type="button"
-                  title="Download the approved resolution"
-                  onClick={async () => {
-                    try {
-                      const d = await getDocument(item.resolutionDocumentId);
-                      const u = await getDocumentUrl(d, { download: true });
-                      if (u) window.open(u, '_blank', 'noopener');
-                    } catch {
-                      /* document no longer available */
-                    }
-                  }}
-                  style={{ background: 'none', border: 0, padding: 0, color: '#e6c660', textDecoration: 'underline', textUnderlineOffset: '3px', cursor: 'pointer', font: 'inherit' }}
+                  className={`${styles.readResoBtn} ${isPreviewOpen ? styles.readResoBtnActive : ''}`}
+                  onClick={handleToggleResolutionPreview}
+                  title={
+                    hasAttachedResolution
+                      ? isPreviewOpen
+                        ? 'Hide attached resolution document'
+                        : 'Open attached resolution document beside this PPMP'
+                      : 'Open Document Repository preview to read supporting resolutions'
+                  }
                 >
-                  Resolution: {item.resolution || 'Download'}
+                  {isPreviewOpen ? <HiEyeOff size={14} /> : <HiEye size={14} />}
+                  <span>
+                    {isPreviewOpen
+                      ? 'Hide Resolution'
+                      : hasAttachedResolution
+                        ? 'Read Resolution'
+                        : 'View Documents'}
+                  </span>
                 </button>
-              ) : item.resolution ? `Resolution: ${item.resolution}` : 'Approved Allocation'}
-            </p>
+              )}
+            </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -759,6 +935,7 @@ const PPMPInspectorDrawer = ({ item, onClose }) => {
           </div>
         )}
       </aside>
+      )}
     </div>
   );
 };
