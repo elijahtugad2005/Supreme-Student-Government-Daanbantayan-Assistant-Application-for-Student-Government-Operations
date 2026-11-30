@@ -4,6 +4,8 @@
 
 const express = require('express');
 const axios = require('axios');
+const https = require('https');
+const crypto = require('crypto');
 const router = express.Router();
 const {
   authenticate,
@@ -14,29 +16,70 @@ const {
 
 const TELEGRAM_API = 'https://api.telegram.org';
 
+// Force IPv4 on cloud hosts (e.g. Render) that lack outbound IPv6 routing,
+// preventing Undici/Happy-Eyeballs `ETIMEDOUT` + `ENETUNREACH 2001:67c:...` on sendPhoto.
+const ipv4HttpsAgent = new https.Agent({
+  family: 4,
+  keepAlive: true,
+  timeout: 30000,
+});
+
+const TRANSIENT_NET_CODES = new Set([
+  'ETIMEDOUT',
+  'ENETUNREACH',
+  'ECONNRESET',
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
 const CHANNEL_LABELS = {
   faculty: 'Faculty',
   all_mayors: 'All Mayors',
 };
 
+function readEnvFirst(names) {
+  for (const name of names) {
+    const direct = process.env[name];
+    if (typeof direct === 'string' && direct.trim()) {
+      return direct.trim().replace(/^['"]+|['"]+$/g, '').trim();
+    }
+  }
+  // Handle accidental whitespace around env key names in cloud dashboards
+  const wanted = new Set(names);
+  for (const [k, v] of Object.entries(process.env)) {
+    if (wanted.has(k.trim()) && typeof v === 'string' && v.trim()) {
+      return v.trim().replace(/^['"]+|['"]+$/g, '').trim();
+    }
+  }
+  return '';
+}
+
 function getBotToken() {
-  return (process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_API || '').trim();
+  return readEnvFirst([
+    'TELEGRAM_BOT_TOKEN',
+    'TELEGRAM_BOT_API',
+    'VITE_TELEGRAM_BOT_TOKEN',
+    'VITE_TELEGRAM_BOT_API',
+  ]);
 }
 
 function getChatId(channel) {
   if (channel === 'faculty') {
-    return (
-      process.env.TELEGRAM_FACULTY_CHAT_ID ||
-      process.env.TELEGRAM_CTUDBFACULTIES_CHANNELID ||
-      ''
-    ).trim();
+    return readEnvFirst([
+      'TELEGRAM_FACULTY_CHAT_ID',
+      'TELEGRAM_CTUDBFACULTIES_CHANNELID',
+      'VITE_TELEGRAM_FACULTY_CHAT_ID',
+      'VITE_TELEGRAM_CTUDBFACULTIES_CHANNELID',
+    ]);
   }
   if (channel === 'all_mayors') {
-    return (
-      process.env.TELEGRAM_MAYORS_CHAT_ID ||
-      process.env.TELEGRAM_CTUDBALLMAYORS_CHANNELID ||
-      ''
-    ).trim();
+    return readEnvFirst([
+      'TELEGRAM_MAYORS_CHAT_ID',
+      'TELEGRAM_CTUDBALLMAYORS_CHANNELID',
+      'VITE_TELEGRAM_MAYORS_CHAT_ID',
+      'VITE_TELEGRAM_CTUDBALLMAYORS_CHANNELID',
+    ]);
   }
   return '';
 }
@@ -52,42 +95,87 @@ function setTransportForTest(fn) {
   customTransport = fn;
 }
 
-async function callTelegramApi(token, method, payload, isMultipart = false) {
-  const url = `${TELEGRAM_API}/bot${token}/${method}`;
-  if (customTransport) {
-    return customTransport({ method: 'POST', url, data: payload, isMultipart });
-  }
-  if (isMultipart) {
-    const res = await fetch(url, {
-      method: 'POST',
-      body: payload,
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.ok) {
-      const err = new Error(json?.description || `Upload failed (${res.status}).`);
-      err.response = { status: res.status, data: json };
-      throw err;
-    }
-    return { data: json };
-  }
-  return axios.post(url, payload, {
-    headers: { 'Content-Type': 'application/json' },
-    timeout: 15000,
-  });
+function isTransientNetworkError(err) {
+  const code = err?.code || err?.cause?.code || '';
+  if (TRANSIENT_NET_CODES.has(code)) return true;
+  const msg = String(err?.message || '');
+  return /ETIMEDOUT|ENETUNREACH|ECONNRESET|EAI_AGAIN|socket hang up/i.test(msg);
 }
 
-function buildPhotoFormData(chatId, imageBase64) {
+async function callTelegramApi(token, method, payload, isMultipart = false) {
+  const url = `${TELEGRAM_API}/bot${token}/${method}`;
+  const attempt = async () => {
+    if (customTransport) {
+      return customTransport({ method: 'POST', url, data: payload, isMultipart });
+    }
+    if (isMultipart) {
+      const body = payload?.body;
+      const contentType = payload?.contentType || 'multipart/form-data';
+      const res = await axios.post(url, body, {
+        headers: {
+          'Content-Type': contentType,
+          ...(Buffer.isBuffer(body) ? { 'Content-Length': body.length } : {}),
+        },
+        httpsAgent: ipv4HttpsAgent,
+        timeout: 30000,
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity,
+        validateStatus: () => true,
+      });
+      const json = res?.data;
+      if (res.status < 200 || res.status >= 300 || !json?.ok) {
+        const err = new Error(json?.description || `Upload failed (${res.status}).`);
+        err.response = { status: res.status, data: json };
+        throw err;
+      }
+      return { data: json };
+    }
+    return axios.post(url, payload, {
+      headers: { 'Content-Type': 'application/json' },
+      httpsAgent: ipv4HttpsAgent,
+      timeout: 20000,
+    });
+  };
+
+  try {
+    return await attempt();
+  } catch (err) {
+    if (isTransientNetworkError(err)) {
+      console.warn(`[Telegram] Transient network error on ${method} (${err.code || err.message}); retrying once via IPv4…`);
+      return attempt();
+    }
+    throw err;
+  }
+}
+
+function buildPhotoMultipartPayload(chatId, imageBase64) {
   const [header, base64] = String(imageBase64 || '').split(',');
   if (!base64) {
     throw new Error('The attached image could not be read.');
   }
   const mime = header.match(/data:(.*?);/)?.[1] || 'image/jpeg';
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
   const buffer = Buffer.from(base64, 'base64');
-  const blob = new Blob([buffer], { type: mime });
-  const form = new FormData();
-  form.append('chat_id', chatId);
-  form.append('photo', blob, `announcement.${mime === 'image/png' ? 'png' : 'jpg'}`);
-  return form;
+  const boundary = `----ShirioTelegramBoundary${crypto.randomBytes(12).toString('hex')}`;
+
+  const parts = [
+    Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="chat_id"\r\n\r\n` +
+        `${String(chatId)}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="photo"; filename="announcement.${ext}"\r\n` +
+        `Content-Type: ${mime}\r\n\r\n`,
+      'utf8'
+    ),
+    buffer,
+    Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+  ];
+
+  return {
+    body: Buffer.concat(parts),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
 }
 
 /**
@@ -190,8 +278,8 @@ router.get('/status', (req, res) => {
     }
 
     try {
-      const form = buildPhotoFormData(chatId, imageBase64);
-      await callTelegramApi(token, 'sendPhoto', form, true);
+      const multipart = buildPhotoMultipartPayload(chatId, imageBase64);
+      await callTelegramApi(token, 'sendPhoto', multipart, true);
       return res.status(200).json({
         success: true,
         ok: true,
@@ -271,6 +359,7 @@ router.get('/status', (req, res) => {
     });
 
     router.__setTransportForTest = setTransportForTest;
+    router.buildPhotoMultipartPayload = buildPhotoMultipartPayload;
 
     module.exports = router;
 

@@ -262,6 +262,88 @@ if (telegramRouter) {
     'Authorized officer POST /api/telegram/delete removes Telegram message and returns deleted=true',
     delRes.statusCode === 200 && delRes.body?.deleted === true
   );
+
+  // IPv4-forced multipart photo upload & transient ETIMEDOUT/ENETUNREACH retry checks
+  const tgRouteSrc = readFileSync(new URL('../backend/routes/telegram.js', import.meta.url), 'utf8');
+  check(
+    'backend/routes/telegram.js forces IPv4 (family: 4) via https.Agent and avoids Undici fetch() for sendPhoto',
+    /new\s+https\.Agent\(\{[\s\S]*family:\s*4/.test(tgRouteSrc) && !/\bawait\s+fetch\(/.test(tgRouteSrc),
+    'Missing IPv4 https.Agent or still using native fetch() for sendPhoto'
+  );
+
+  const mp = telegramRouter.buildPhotoMultipartPayload(
+    '-100111222333',
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  );
+  const mpText = mp.body.toString('utf8');
+  check(
+    'buildPhotoMultipartPayload() produces valid multipart/form-data Buffer with chat_id and photo',
+    Buffer.isBuffer(mp.body) &&
+      mp.contentType.startsWith('multipart/form-data; boundary=') &&
+      mpText.includes('name="chat_id"') &&
+      mpText.includes('-100111222333') &&
+      mpText.includes('name="photo"; filename="announcement.png"'),
+    `contentType=${mp.contentType}`
+  );
+
+  let photoAttempts = 0;
+  telegramRouter.__setTransportForTest(async ({ url }) => {
+    if (url.endsWith('/sendMessage')) {
+      return { data: { ok: true, result: { message_id: 888 } } };
+    }
+    if (url.endsWith('/sendPhoto')) {
+      photoAttempts += 1;
+      if (photoAttempts === 1) {
+        const netErr = new Error('connect ETIMEDOUT 149.154.166.110:443; connect ENETUNREACH 2001:67c:4e8:f004::9:443');
+        netErr.code = 'ETIMEDOUT';
+        throw netErr;
+      }
+      return { data: { ok: true, result: { message_id: 889 } } };
+    }
+    if (url.endsWith('/deleteMessage')) {
+      return { data: { ok: true, result: true } };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const retryPhotoRes = await invokeRoute(telegramRouter, 'post', '/send', {
+    headers: { authorization: 'Bearer token-press' },
+    body: {
+      channel: 'all_mayors',
+      message: '📢 <b>Retry Test</b>',
+      imageBase64: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    },
+  });
+  check(
+    'POST /api/telegram/send retries once on transient ETIMEDOUT/ENETUNREACH photo error and succeeds',
+    retryPhotoRes.statusCode === 200 &&
+      retryPhotoRes.body?.photo?.status === 'sent' &&
+      photoAttempts === 2,
+    `status=${retryPhotoRes.statusCode}, photo=${JSON.stringify(retryPhotoRes.body?.photo)}, attempts=${photoAttempts}`
+  );
+  // Restore default mock transport for Slice 2
+  telegramRouter.__setTransportForTest(async ({ method, url, data, isMultipart }) => {
+    mockState.telegramCalls.push({ method, url, data, isMultipart });
+    if (url.endsWith('/sendMessage')) {
+      if (mockState.telegramShouldFailText) {
+        const err = new Error('Upstream failure with token SYNTHETIC_TEST_TOKEN');
+        err.response = { status: 400, data: { ok: false, description: 'Bad Request: token SYNTHETIC_TEST_TOKEN invalid' } };
+        throw err;
+      }
+      return { data: { ok: true, result: { message_id: 777 } } };
+    }
+    if (url.endsWith('/sendPhoto')) {
+      if (mockState.telegramShouldFailPhoto) {
+        const err = new Error('Photo upload failed');
+        err.response = { status: 400, data: { ok: false, description: 'Bad Request: wrong file identifier' } };
+        throw err;
+      }
+      return { data: { ok: true, result: { message_id: 778 } } };
+    }
+    if (url.endsWith('/deleteMessage')) {
+      return { data: { ok: true, result: true } };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
 } else {
   check('Backend Telegram router checks skipped because backend/routes/telegram.js is missing', false);
 }
