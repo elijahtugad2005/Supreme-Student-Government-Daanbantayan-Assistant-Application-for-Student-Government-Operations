@@ -185,6 +185,10 @@ function Login({ initialMode = 'login' }) {
         setError('Your account has been deactivated. Please contact an SSG administrator.');
       } else if (error.code === 'auth/too-many-requests') {
         setError('Too many failed login attempts. Please wait a moment.');
+      } else if (error.code === 'permission-denied') {
+        setError(
+          'Account profile permission was denied by Firestore security rules. Please ask an SSG administrator to publish the latest firestore.rules to Firebase (or try again after rules are updated).'
+        );
       } else {
         setError('Authentication failed: ' + (error.message || 'Please check your connection.'));
       }

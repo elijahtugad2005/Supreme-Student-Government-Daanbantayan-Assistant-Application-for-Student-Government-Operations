@@ -90,12 +90,14 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return myRole() in ['admin', 'president'];
+      let r = myRole();
+      return r is string && r in ['admin', 'president'];
     }
 
     // SSG Officers: roles allowed to verify rosters and manage institutional records.
     function isOfficer() {
-      return myRole() in [
+      let r = myRole();
+      return r is string && r in [
         'admin',
         'president',
         'vice_president',
@@ -156,7 +158,8 @@ service cloud.firestore {
     // Note this is wider than isOfficer(), which still governs roster
     // verification and the section registry.
     function canManageDeathAid() {
-      return myRole() in [
+      let r = myRole();
+      return r is string && r in [
         'admin',
         'president',
         'vice_president',
@@ -293,7 +296,7 @@ service cloud.firestore {
     // USERS
     // =========================================================================
     match /users/{userId} {
-      allow read: if isAdmin() || isOfficer() || (isSignedIn() && request.auth.uid == userId);
+      allow read: if (isSignedIn() && request.auth.uid == userId) || isAdmin() || isOfficer();
 
       // Self-registration may only ever assign 'member' or 'guest' with no
       // permissionOverrides — otherwise a new user could create their profile

@@ -161,6 +161,11 @@ export function AuthProvider({ children }) {
       };
     } catch (error) {
       console.error('Signup error:', error);
+      // Avoid leaving a half-authenticated orphan session if Firestore profile creation fails
+      if (auth.currentUser) {
+        clearUserProfileState({ active: true });
+        await signOut(auth).catch(() => {});
+      }
       throw error;
     } finally {
       signupInProgressRef.current = false;
@@ -216,6 +221,58 @@ export function AuthProvider({ children }) {
         setUserName(userData.name || null);
         setUserPermissions(userData.permissions || getDefaultPermissionsForRole(userData.role));
         setUserPermissionOverrides(userData.permissionOverrides || {});
+      } else {
+        // Recover an orphan email/password Firebase Auth account whose Firestore users/{uid}
+        // profile was not created during an earlier registration attempt.
+        const memberPolicy = evaluateMemberSessionPolicy({
+          role: 'member',
+          email: userCredential.user.email,
+          emailVerified: userCredential.user.emailVerified,
+        });
+        if (!memberPolicy.allowed) {
+          if (memberPolicy.code === 'auth/email-not-verified') {
+            try {
+              await sendEmailVerification(userCredential.user);
+            } catch {
+              // Rate-limited or already recently sent
+            }
+            clearUserProfileState({ active: true });
+            setAuthError(UNVERIFIED_EMAIL_ERROR_MESSAGE);
+            await signOut(auth);
+            throw createUnverifiedEmailError();
+          }
+          clearUserProfileState({ active: true });
+          setAuthError(INSTITUTIONAL_DOMAIN_ERROR_MESSAGE);
+          await signOut(auth);
+          throw createInstitutionalDomainError();
+        }
+
+        const recoveredProfile = {
+          uid: userCredential.user.uid,
+          email: userCredential.user.email,
+          name:
+            userCredential.user.displayName ||
+            (userCredential.user.email ? userCredential.user.email.split('@')[0] : 'Student Member'),
+          studentId: '',
+          photoURL: userCredential.user.photoURL || null,
+          role: 'member',
+          provider: 'email',
+          isEmailVerified: Boolean(userCredential.user.emailVerified),
+          isActive: true,
+          createdAt: new Date().toISOString(),
+          lastLoginAt: new Date().toISOString(),
+          lastUpdatedAt: new Date().toISOString(),
+          department: '',
+          phone: '',
+          address: '',
+          notes: 'Profile recovered on verified email sign-in',
+        };
+        await setDoc(doc(db, 'users', userCredential.user.uid), recoveredProfile);
+        setIsAccountActive(true);
+        setUserRole('member');
+        setUserName(recoveredProfile.name);
+        setUserPermissions(getDefaultPermissionsForRole('member'));
+        setUserPermissionOverrides({});
       }
 
       return userCredential;
