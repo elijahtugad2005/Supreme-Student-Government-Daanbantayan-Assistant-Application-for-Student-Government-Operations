@@ -7,6 +7,8 @@
  * - Tracks borrowedCount and quantity atomically via transactions.
  */
 
+import { generateNormalizedLedgerRef } from '../utils/ledgerRefNormalizer.js';
+
 export const INVENTORY_FUND_SOURCES = {
   IGF: 'IGF',
   IGP: 'IGP',
@@ -73,7 +75,11 @@ export function createInventoryService({ db }) {
 
         // 3. Auto-generate expense ledger record in financeTransactions if cost > 0
         if (costCentavos > 0) {
-          const refNumber = `INV-${fundSource}-${Date.now()}`;
+          const refNumber = generateNormalizedLedgerRef({
+            fundAccountId: accountId,
+            fundCategory: fundSource,
+            transactionType: 'expense',
+          });
           await tx.add('financeTransactions', {
             refNumber,
             fundAccountId: accountId,

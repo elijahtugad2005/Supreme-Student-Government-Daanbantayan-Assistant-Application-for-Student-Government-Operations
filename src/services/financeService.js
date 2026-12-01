@@ -33,6 +33,7 @@ import {
   fromCentavos,
 } from '../utils/financeConstants.js';
 import { validateTransactionRules } from '../utils/financeValidation.js';
+import { generateNormalizedLedgerRef } from '../utils/ledgerRefNormalizer.js';
 import {
   computeAuthoritativeFundBalanceCentavos,
   computeDisbursedByAccount,
@@ -879,7 +880,11 @@ export const financeService = {
 
       // 4. Create Transaction Record
       const newTxRef = doc(collection(db, COLLECTIONS.TRANSACTIONS));
-      const refNumber = `TXN-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+      const refNumber = generateNormalizedLedgerRef({
+        fundAccountId,
+        fundCategory: fundData.topLevelCategory,
+        transactionType,
+      });
 
       const transactionPayload = {
         refNumber,
@@ -1078,8 +1083,14 @@ export const financeService = {
 
       // 2. Create Reversal Audit Transaction
       const reversalRef = doc(collection(db, COLLECTIONS.TRANSACTIONS));
+      const reversalRefNumber = generateNormalizedLedgerRef({
+        fundAccountId: orig.fundAccountId,
+        fundCategory: orig.fundCategory,
+        transactionType: TRANSACTION_TYPES.REVERSAL,
+        isReversal: true,
+      });
       transaction.set(reversalRef, {
-        refNumber: `REV-${orig.refNumber}`,
+        refNumber: reversalRefNumber,
         fundAccountId: orig.fundAccountId,
         fundCategory: orig.fundCategory,
         transactionType: TRANSACTION_TYPES.REVERSAL,
@@ -1293,7 +1304,11 @@ export const financeService = {
 
       // Post IGF Collection Transaction
       const txRef = doc(collection(db, COLLECTIONS.TRANSACTIONS));
-      const refNumber = `IGF-${Date.now().toString().slice(-6)}`;
+      const refNumber = generateNormalizedLedgerRef({
+        fundAccountId: 'fund_igf_main',
+        fundCategory: TOP_LEVEL_FUNDS.IGF,
+        transactionType: TRANSACTION_TYPES.COLLECTION,
+      });
       transaction.set(txRef, {
         refNumber,
         fundAccountId: 'fund_igf_main',
@@ -1486,11 +1501,13 @@ export const financeService = {
         currentBalanceCentavos = igfSnap.data().balanceCentavos || 0;
       }
 
-      // 3. Create append-only collection transaction with collision-free unique reference
+      // 3. Create append-only collection transaction with normalized unique reference
       const txRef = doc(collection(db, COLLECTIONS.TRANSACTIONS));
-      const safeOrderId = (order.orderId || 'ORD').trim();
-      const docSuffix = orderDocId ? orderDocId.slice(-6).toUpperCase() : Date.now().toString().slice(-6);
-      const refNumber = `IGF-ORD-${safeOrderId}-${docSuffix}`;
+      const refNumber = generateNormalizedLedgerRef({
+        fundAccountId: 'fund_igf_main',
+        fundCategory: TOP_LEVEL_FUNDS.IGF,
+        transactionType: TRANSACTION_TYPES.COLLECTION,
+      });
       const pName = order.productInfo?.productName || order.productName || 'SSG Merchandise';
       const qty = order.productInfo?.quantity || order.quantity || 1;
       const customer = order.customerInfo?.fullName || order.customerName || 'Customer';
@@ -1643,11 +1660,14 @@ export const financeService = {
 
       const currentBalanceCentavos = igfSnap.data().balanceCentavos || 0;
 
-      // 2. Create reversal transaction with collision-free unique reference
+      // 2. Create reversal transaction with normalized unique reference
       const txRef = doc(collection(db, COLLECTIONS.TRANSACTIONS));
-      const safeOrderId = (order.orderId || 'ORD').trim();
-      const docSuffix = orderDocId ? orderDocId.slice(-6).toUpperCase() : Date.now().toString().slice(-6);
-      const refNumber = `REV-IGF-${safeOrderId}-${docSuffix}`;
+      const refNumber = generateNormalizedLedgerRef({
+        fundAccountId: 'fund_igf_main',
+        fundCategory: TOP_LEVEL_FUNDS.IGF,
+        transactionType: TRANSACTION_TYPES.REVERSAL,
+        isReversal: true,
+      });
       const paymentMethod = order.paymentInfo?.paymentMethod || 'Cash';
       const storageLocation = inferOrderStorageLocation(
         order,

@@ -28,6 +28,10 @@ import {
   TRANSACTION_STATUSES,
   EXPENSE_PURPOSES,
 } from '../utils/financeConstants.js';
+import {
+  generateNormalizedLedgerRef,
+  isNormalizedLedgerRef,
+} from '../utils/ledgerRefNormalizer.js';
 import { notifyFinanceUpdated } from '../utils/financeLedgerReconciliation.js';
 
 export const IGP_PROJECT_TYPES = {
@@ -107,17 +111,13 @@ function buildLocationInfo(loc) {
   };
 }
 
-function generateIgpRefNumber(projectType, isReversal = false) {
-  const prefix = isReversal
-    ? 'REV-IGP'
-    : projectType === IGP_PROJECT_TYPES.VENDING_MACHINE
-    ? 'IGP-VND'
-    : projectType === IGP_PROJECT_TYPES.LOCKER_RENTAL
-    ? 'IGP-LCK'
-    : 'IGP-PRJ';
-  const tsPart = Date.now().toString().slice(-6);
-  const randPart = Math.floor(100 + Math.random() * 900);
-  return `${prefix}-${tsPart}-${randPart}`;
+function generateIgpRefNumber(_projectType, isReversal = false) {
+  return generateNormalizedLedgerRef({
+    fundAccountId: 'fund_igp_main',
+    fundCategory: TOP_LEVEL_FUNDS.IGP,
+    transactionType: isReversal ? TRANSACTION_TYPES.REVERSAL : TRANSACTION_TYPES.COLLECTION,
+    isReversal,
+  });
 }
 
 function buildIgpLedgerMeta({
@@ -684,7 +684,12 @@ export function createBrowserIgpProjectService() {
         let origTxRef = null;
         let origTxSnap = null;
         const origKey = ledgerMeta?.isReversal ? ledgerMeta?.transaction?.reversalOfTransactionId : null;
-        if (origKey && typeof origKey === 'string' && !origKey.startsWith('IGP-')) {
+        if (
+          origKey &&
+          typeof origKey === 'string' &&
+          !origKey.startsWith('IGP-') &&
+          !isNormalizedLedgerRef(origKey)
+        ) {
           origTxRef = doc(db, 'transactions', origKey);
           origTxSnap = await tx.get(origTxRef);
         }

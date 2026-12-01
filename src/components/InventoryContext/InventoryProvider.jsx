@@ -18,6 +18,7 @@ import financeService from '../../services/financeService.js';
 import { TOP_LEVEL_FUNDS, TRANSACTION_TYPES, TRANSACTION_STATUSES, toCentavos } from '../../utils/financeConstants.js';
 import { validateTransactionRules } from '../../utils/financeValidation.js';
 import { notifyFinanceUpdated } from '../../utils/financeLedgerReconciliation.js';
+import { generateNormalizedLedgerRef } from '../../utils/ledgerRefNormalizer.js';
 import { filterInventoryAndFinanceReceipts } from '../../utils/receiptAccessHelpers.js';
 import { useAuth } from '../AuthContext/AuthContext.jsx';
 import { canFetchInventoryProvider } from '../../utils/providerAccessGates.js';
@@ -173,7 +174,11 @@ export function InventoryProvider({ children }) {
 
           // Auto-generate expense ledger record in transactions (Append-Only Financial Ledger)
           const txRef = doc(collection(db, 'transactions'));
-          const refNumber = `INV-${fundSource}-${Date.now().toString().slice(-6)}`;
+          const refNumber = generateNormalizedLedgerRef({
+            fundAccountId: accountId,
+            fundCategory: fundSource,
+            transactionType: TRANSACTION_TYPES.EXPENSE,
+          });
           const defaultStorage =
             fundSnap.exists() && fundSnap.data().bankAccountReference
               ? fundSnap.data().bankAccountReference
@@ -294,7 +299,11 @@ export function InventoryProvider({ children }) {
       );
 
       const txRef = doc(collection(db, 'transactions'));
-      const refNumber = `INV-EXP-${fundSource}-${Date.now().toString().slice(-6)}`;
+      const refNumber = generateNormalizedLedgerRef({
+        fundAccountId: accountId,
+        fundCategory: fundSource,
+        transactionType: TRANSACTION_TYPES.EXPENSE,
+      });
       const defaultStorage =
         fundSnap.exists() && fundSnap.data().bankAccountReference
           ? fundSnap.data().bankAccountReference
