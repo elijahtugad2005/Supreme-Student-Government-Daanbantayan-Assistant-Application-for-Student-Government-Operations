@@ -98,6 +98,7 @@ function CentralizedGoogleSheetControl({
 
   // Pull Diff Preview state
   const [pullPreview, setPullPreview] = useState(null);
+  const [includeStatusChanges, setIncludeStatusChanges] = useState(false);
 
   const uniqueSheetHeaders = useMemo(() => {
     const raw = Array.isArray(tabInspection?.headers) ? tabInspection.headers : [];
@@ -358,6 +359,7 @@ function CentralizedGoogleSheetControl({
     setBusyAction('preview_pull');
     setStatusNotice(null);
     setHandoffError(null);
+    setIncludeStatusChanges(false);
     try {
       const preview = await orchestrator.previewPullFromSheet();
       refreshConnectionFlag();
@@ -375,13 +377,16 @@ function CentralizedGoogleSheetControl({
     setStatusNotice(null);
     setHandoffError(null);
     try {
-      const res = await orchestrator.commitPullFromSheet(pullPreview);
+      const res = await orchestrator.commitPullFromSheet(pullPreview, { includeStatusChanges });
       refreshConnectionFlag();
       setPullPreview(null);
+      setIncludeStatusChanges(false);
       setStatusNotice({
         type: 'info',
         title: 'Pull Completed (Sheet → Commerce Hub)',
-        message: `Created ${res.created} new order(s), updated ${res.updated} pending order(s), skipped ${res.unchangedCount || 0} already-in-sync order(s), and protected ${res.protectedCount} Claimed/IGF-Synced order(s).`,
+        message: `Created ${res.created} new order(s), updated ${res.updated} order(s)${
+          res.statusUpdatedCount > 0 ? ` (including ${res.statusUpdatedCount} status change(s) from Google Sheets; Finance IGF ledger untouched)` : ''
+        }, skipped ${res.unchangedCount || 0} unchanged order(s).`,
       });
       if (onSyncCompleted) onSyncCompleted(res);
     } catch (err) {
@@ -826,6 +831,12 @@ function CentralizedGoogleSheetControl({
                 </div>
                 <div className={styles.diffMetricBox}>
                   <span className={`${styles.diffMetricNum} ${styles.diffMetricProtected}`}>
+                    {Array.isArray(pullPreview.statusChanges) ? pullPreview.statusChanges.length : 0}
+                  </span>
+                  <span className={styles.diffMetricLabel}>Status Changes in Sheet</span>
+                </div>
+                <div className={styles.diffMetricBox}>
+                  <span className={`${styles.diffMetricNum} ${styles.diffMetricProtected}`}>
                     {pullPreview.protectedConflicts.length}
                   </span>
                   <span className={styles.diffMetricLabel}>Protected (Claimed / IGF Synced)</span>
@@ -838,7 +849,46 @@ function CentralizedGoogleSheetControl({
                 </div>
               </div>
 
-              {pullPreview.protectedConflicts.length > 0 && (
+              {Array.isArray(pullPreview.statusChanges) && pullPreview.statusChanges.length > 0 && (
+                <div className={styles.calloutWarning} style={{ marginTop: '0.75rem' }}>
+                  <div className={styles.calloutBody} style={{ flexDirection: 'column', alignItems: 'stretch', gap: '0.6rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <AlertTriangle size={17} />
+                      <strong>
+                        {pullPreview.statusChanges.length} Order Status Change
+                        {pullPreview.statusChanges.length === 1 ? '' : 's'} Detected in Google Sheets
+                      </strong>
+                    </div>
+                    <ul className={styles.protectedList} style={{ margin: 0 }}>
+                      {pullPreview.statusChanges.slice(0, 8).map((sc) => (
+                        <li key={`status-${sc.orderId}-${sc.sheetRowNumber}`}>
+                          <strong>{sc.orderId}</strong> (Row {sc.sheetRowNumber} — {sc.customerName}):{' '}
+                          <strong>{sc.appStatus}</strong> &rarr; <strong>{sc.sheetStatus}</strong>
+                          {sc.igfSynced ? ' (Finance IGF ledger stays intact)' : ''}
+                        </li>
+                      ))}
+                      {pullPreview.statusChanges.length > 8 && (
+                        <li>…and {pullPreview.statusChanges.length - 8} more status change(s).</li>
+                      )}
+                    </ul>
+                    <label
+                      className={styles.autoPushLabel}
+                      style={{ marginTop: '0.2rem', fontWeight: 600, cursor: 'pointer' }}
+                    >
+                      <input
+                        type="checkbox"
+                        className={styles.autoPushCheckbox}
+                        checked={includeStatusChanges}
+                        onChange={(e) => setIncludeStatusChanges(e.target.checked)}
+                      />
+                      Apply {pullPreview.statusChanges.length} status change
+                      {pullPreview.statusChanges.length === 1 ? '' : 's'} from Google Sheets (Pending ↔ Claimed) — Finance IGF ledger entries stay untouched
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {pullPreview.protectedConflicts.length > 0 && !includeStatusChanges && (
                 <ul className={styles.protectedList}>
                   {pullPreview.protectedConflicts.slice(0, 5).map((conflict) => (
                     <li key={`${conflict.orderId}-${conflict.sheetRowNumber}`}>
@@ -862,13 +912,15 @@ function CentralizedGoogleSheetControl({
                 </ul>
               )}
 
-              {pullPreview.toCreate.length === 0 && pullPreview.toUpdate.length === 0 && (
+              {pullPreview.toCreate.length === 0 &&
+                pullPreview.toUpdate.length === 0 &&
+                (!Array.isArray(pullPreview.statusChanges) || pullPreview.statusChanges.length === 0) && (
                 <div className={styles.calloutInfo}>
                   <div className={styles.calloutBody}>
                     <CheckCircle size={17} />
                     <div className={styles.calloutText}>
                       <strong>Everything Is Already Up to Date</strong>
-                      No new or changed pending orders were found in "{pullPreview.sheetTitle}". Any fulfilled or IGF-synced orders remain safely protected in Commerce Hub.
+                      No new or changed orders were found in "{pullPreview.sheetTitle}". Any fulfilled or IGF-synced orders remain safely protected in Commerce Hub.
                     </div>
                   </div>
                 </div>
@@ -915,33 +967,48 @@ function CentralizedGoogleSheetControl({
                 </div>
               )}
 
-              <div className={styles.diffFooter}>
-                <button
-                  type="button"
-                  className={styles.btnGhost}
-                  onClick={() => setPullPreview(null)}
-                  disabled={busyAction === 'commit_pull'}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className={styles.btnSuccess}
-                  onClick={handleCommitPull}
-                  disabled={
-                    busyAction === 'commit_pull' ||
-                    (pullPreview.toCreate.length === 0 && pullPreview.toUpdate.length === 0)
-                  }
-                >
-                  {busyAction === 'commit_pull' ? (
-                    <RefreshCw size={15} className={styles.spin} />
-                  ) : (
-                    <CheckCircle size={15} />
-                  )}
-                  Commit Pull ({pullPreview.toCreate.length + pullPreview.toUpdate.length} Order
-                  {pullPreview.toCreate.length + pullPreview.toUpdate.length === 1 ? '' : 's'})
-                </button>
-              </div>
+              {(() => {
+                const queuedUpdateIds = new Set(
+                  (pullPreview.toUpdate || []).map((o) => String(o.orderId || '').toUpperCase())
+                );
+                const extraStatusCount =
+                  includeStatusChanges && Array.isArray(pullPreview.statusChanges)
+                    ? pullPreview.statusChanges.filter(
+                        (sc) => !queuedUpdateIds.has(String(sc.orderId || '').toUpperCase())
+                      ).length
+                    : 0;
+                const totalCommitCount =
+                  pullPreview.toCreate.length + pullPreview.toUpdate.length + extraStatusCount;
+
+                return (
+                  <div className={styles.diffFooter}>
+                    <button
+                      type="button"
+                      className={styles.btnGhost}
+                      onClick={() => {
+                        setPullPreview(null);
+                        setIncludeStatusChanges(false);
+                      }}
+                      disabled={busyAction === 'commit_pull'}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.btnSuccess}
+                      onClick={handleCommitPull}
+                      disabled={busyAction === 'commit_pull' || totalCommitCount === 0}
+                    >
+                      {busyAction === 'commit_pull' ? (
+                        <RefreshCw size={15} className={styles.spin} />
+                      ) : (
+                        <CheckCircle size={15} />
+                      )}
+                      Commit Pull ({totalCommitCount} Order{totalCommitCount === 1 ? '' : 's'})
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

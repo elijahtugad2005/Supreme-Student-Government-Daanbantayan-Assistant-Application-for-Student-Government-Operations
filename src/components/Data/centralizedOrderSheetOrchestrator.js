@@ -353,9 +353,27 @@ export function isProtectedCommerceOrder(order) {
 
 function sanitizeRecordingOnlyStatus(rawStatus) {
   const s = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : '';
-  if (s === 'CANCELLED') return 'Cancelled';
-  // Google Sheets is strictly for Recording; fulfillment & IGF happen only inside Commerce Hub
+  if (s === 'CANCELLED' || s === 'CANCELED') return 'Cancelled';
+  // Google Sheets is strictly for Recording by default; fulfillment & IGF happen inside Commerce Hub unless opted in
   return 'Pending';
+}
+
+export function canonicalizeSheetOrderStatus(rawStatus) {
+  const s = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : '';
+  if (!s) return null;
+  if (s === 'PENDING' || s === 'UNCLAIMED') return 'Pending';
+  if (s === 'ONLINE PAID' || s === 'PAID') return 'Online Paid';
+  if (s === 'CLAIMED') return 'Claimed';
+  if (s === 'COMPLETED') return 'Completed';
+  if (s === 'RETURNED') return 'Returned';
+  if (s === 'CANCELLED' || s === 'CANCELED') return 'Cancelled';
+  return null;
+}
+
+function getEffectiveAppOrderStatus(order) {
+  const canonical = canonicalizeSheetOrderStatus(order?.orderStatus);
+  if (canonical) return canonical;
+  return order?.claimed ? 'Claimed' : 'Pending';
 }
 
 function buildSheetRowSourceKey(spreadsheetId, sheetTitle, rowIdx, docData) {
@@ -1121,7 +1139,55 @@ export function createCentralizedOrderSheetOrchestrator({
       const toUpdate = [];
       const unchanged = [];
       const protectedConflicts = [];
+      const statusChanges = [];
       const skippedRows = [];
+
+      const hasMappedStatusColumn =
+        Object.keys(activeMappings || {}).length === 0 ||
+        Boolean(activeMappings?.orderStatus);
+
+      const maybeRecordStatusChange = (existing, docData, rawSheetStatus, rowIdx, rowSourceKey, isProtected) => {
+        if (!hasMappedStatusColumn) return;
+        const nextCanonical = canonicalizeSheetOrderStatus(rawSheetStatus);
+        if (!nextCanonical) return;
+        const curCanonical = getEffectiveAppOrderStatus(existing);
+        if (curCanonical === nextCanonical) return;
+
+        const nextClaimed = nextCanonical === 'Claimed' || nextCanonical === 'Completed';
+        const performerName = actorUser?.name || actorUser?.displayName || 'SSG Secretary (Sheet Pull)';
+
+        statusChanges.push({
+          orderId: existing.orderId,
+          docId: existing.docId,
+          sheetRowNumber: rowIdx + 2,
+          _sheetRowIndex: rowIdx,
+          customerName: existing.customerInfo?.fullName || docData.customerInfo?.fullName || '—',
+          productName: existing.productInfo?.productName || docData.productInfo?.productName || '—',
+          totalPrice: Number(existing.productInfo?.totalPrice ?? docData.productInfo?.totalPrice ?? 0),
+          appStatus: curCanonical,
+          sheetStatus: nextCanonical,
+          isProtected: Boolean(isProtected),
+          igfSynced: Boolean(existing.igfSynced),
+          claimed: Boolean(existing.claimed),
+          _statusUpdatePayload: {
+            ...existing,
+            orderStatus: nextCanonical,
+            claimed: nextClaimed,
+            ...(nextClaimed
+              ? {
+                  claimedAt: existing.claimedAt || new Date().toISOString(),
+                  claimedBy: existing.claimedBy || performerName,
+                }
+              : {
+                  claimedAt: null,
+                }),
+            // Strictly preserve Finance IGF & stock flags so ledger entries stay 100% intact
+            igfSynced: Boolean(existing.igfSynced),
+            stockClaimDeducted: Boolean(existing.stockClaimDeducted),
+            sheetSourceKey: rowSourceKey,
+          },
+        });
+      };
 
       rows.forEach((rowCells, rowIdx) => {
         const parsed = parseArrayRowToOrderDoc(
@@ -1215,6 +1281,7 @@ export function createCentralizedOrderSheetOrchestrator({
         matchedExistingIdentities.add(getOrderIdentity(existing));
 
         if (isProtectedCommerceOrder(existing)) {
+          maybeRecordStatusChange(existing, docData, rawSheetStatus, rowIdx, rowSourceKey, true);
           protectedConflicts.push({
             orderId: existing.orderId,
             docId: existing.docId,
@@ -1229,6 +1296,9 @@ export function createCentralizedOrderSheetOrchestrator({
           });
           return;
         }
+
+        // Detect real status changes (e.g. Pending -> Claimed / Online Paid / Returned) even when recording-only diff ignores them
+        maybeRecordStatusChange(existing, docData, rawSheetStatus, rowIdx, rowSourceKey, false);
 
         // Compare recording fields: skip rewriting already-identical orders!
         if (!hasOrderRecordingDiff(existing, docData, activeMappings)) {
@@ -1278,21 +1348,52 @@ export function createCentralizedOrderSheetOrchestrator({
         toUpdate,
         unchanged,
         protectedConflicts,
+        statusChanges,
         skippedRows,
       };
     },
 
-    async commitPullFromSheet(previewResult = null) {
+    async commitPullFromSheet(previewResult = null, { includeStatusChanges = false } = {}) {
       assertSecretariatAuthority(actorUser);
       const activeSettings = await requireActiveSettings();
       const preview = previewResult || (await this.previewPullFromSheet());
 
-      const itemsToPersist = [...preview.toCreate, ...preview.toUpdate].map((item) => {
+      const mergedByOrderKey = new Map();
+      const orderPersistKey = (item) =>
+        item?.docId || String(item?.orderId || '').trim().toUpperCase();
+
+      for (const item of [...(preview.toCreate || []), ...(preview.toUpdate || [])]) {
         const clean = { ...item };
         delete clean._sheetRowIndex;
         delete clean._autoGeneratedId;
-        return clean;
-      });
+        mergedByOrderKey.set(orderPersistKey(clean), clean);
+      }
+
+      let statusUpdatedCount = 0;
+      if (includeStatusChanges && Array.isArray(preview.statusChanges) && preview.statusChanges.length > 0) {
+        for (const sc of preview.statusChanges) {
+          const payload = sc?._statusUpdatePayload;
+          if (!payload) continue;
+          const key = orderPersistKey(payload);
+          const existingQueued = mergedByOrderKey.get(key);
+          if (existingQueued) {
+            mergedByOrderKey.set(key, {
+              ...existingQueued,
+              orderStatus: payload.orderStatus,
+              claimed: payload.claimed,
+              claimedAt: payload.claimedAt,
+              ...(payload.claimedBy ? { claimedBy: payload.claimedBy } : {}),
+              igfSynced: payload.igfSynced,
+              stockClaimDeducted: payload.stockClaimDeducted,
+            });
+          } else {
+            mergedByOrderKey.set(key, { ...payload });
+          }
+          statusUpdatedCount += 1;
+        }
+      }
+
+      const itemsToPersist = [...mergedByOrderKey.values()];
 
       let upsertStats = { created: 0, updated: 0 };
       if (itemsToPersist.length > 0 && ordersRepo) {
@@ -1319,12 +1420,15 @@ export function createCentralizedOrderSheetOrchestrator({
           performedBy: performerName,
           itemName: activeSettings.spreadsheetTitle,
           itemType: 'Centralized Order Sheet',
-          summary: `↓ Pulled orders from Google Sheet: ${upsertStats.created} created, ${upsertStats.updated} updated, ${preview.protectedConflicts.length} protected (IGF/Claimed)`,
+          summary: `↓ Pulled orders from Google Sheet: ${upsertStats.created} created, ${upsertStats.updated} updated${
+            statusUpdatedCount > 0 ? ` (${statusUpdatedCount} status change(s) applied)` : ''
+          }, ${preview.protectedConflicts.length} protected (IGF/Claimed)`,
         });
       }
 
       return {
         ...upsertStats,
+        statusUpdatedCount,
         unchangedCount: Array.isArray(preview.unchanged) ? preview.unchanged.length : 0,
         protectedCount: preview.protectedConflicts.length,
         lastSyncedAt: nowIso,
