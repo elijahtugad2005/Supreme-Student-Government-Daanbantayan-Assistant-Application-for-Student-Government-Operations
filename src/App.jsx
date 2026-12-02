@@ -42,12 +42,15 @@ import styles from './App.module.css';
 
 
 const DashboardLayout = ({ children }) => {
-  const [sidebarOpen, setSidebarOpen] = React.useState(
-    window.innerWidth > 768 // Open by default on desktop
-  );
+  const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const location = useLocation();
   const { theme } = useTheme();
   const isClassic = theme === 'dark';
+
+  // Always auto-collapse the sidebar when navigating between sections/routes
+  React.useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname]);
 
   React.useEffect(() => {
     if (isClassic) {
@@ -63,9 +66,9 @@ const DashboardLayout = ({ children }) => {
     };
   }, [isClassic]);
 
-  const toggleSidebar = () => {
-    setSidebarOpen(!sidebarOpen);
-  };
+  const toggleSidebar = React.useCallback(() => {
+    setSidebarOpen((prev) => !prev);
+  }, []);
 
   return (
     <div className={`${styles.app} ${isClassic ? styles.appClassicHomepage : ''}`}>

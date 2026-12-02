@@ -79,22 +79,22 @@ function Sidebar({ isOpen, toggleSidebar }) {
   const name = currentUser ? (userName || 'user ') : 'name';
 
   const closeSidebar = useCallback(() => {
-    if (window.innerWidth <= 768) {
+    if (isOpen) {
       toggleSidebar();
     }
-  }, [toggleSidebar]);
+  }, [isOpen, toggleSidebar]);
 
   const handleLogout = useCallback(async () => {
     try {
       await logout();
       navigate('/login');
-      if (window.innerWidth <= 768) {
+      if (isOpen) {
         toggleSidebar();
       }
     } catch (error) {
       console.error("Logout failed:", error);
     }
-  }, [logout, navigate, toggleSidebar]);
+  }, [logout, navigate, isOpen, toggleSidebar]);
 
   const handleThemeChange = useCallback((newTheme) => {
     changeTheme(newTheme);

@@ -5,27 +5,11 @@ import { useNavigate } from 'react-router-dom';
 import styles from './Homepage.module.css'; // Import CSS module
 import { useRef } from 'react';
 import { useAuth } from '../components/AuthContext/AuthContext.jsx';
-import { usePermissions } from '../hooks/usePermissions.js';
 import { useTheme } from '../contexts/ThemeContext';
 import useCurrentTerm from '../hooks/useCurrentTerm';
 import { SSG_ID, FALLBACK_TERM, getSections } from '../components/orgUtils';
 import CalendarWidget from '../components/CalendarWidget/CalendarWidget';
 import { getProductPriceRange } from '../utils/productPricing.js';
-import { FEATURE_FLAGS } from '../utils/featureFlags.js';
-import {
-  HiCurrencyDollar,
-  HiFolder,
-  HiSpeakerphone,
-  HiCube,
-  HiShoppingBag,
-  HiCalendar,
-  HiCog,
-  HiUsers,
-  HiTruck,
-  HiLocationMarker,
-  HiShoppingCart,
-  HiDocumentText
-} from 'react-icons/hi';
 import {
   FiShoppingBag,
   FiTag,
@@ -272,7 +256,6 @@ const OfficerCarousel = React.memo(function OfficerCarousel({ members }) {
 
 function Homepage({ toggleSidebar, sidebarOpen }) {
   const { userRole, currentUser } = useAuth();
-  const permissions = usePermissions();
   const { theme } = useTheme();
   const isClassic = theme === 'dark';
   const { currentTerm } = useCurrentTerm();
@@ -639,93 +622,6 @@ function Homepage({ toggleSidebar, sidebarOpen }) {
               <span>EXPLORE SERVICES</span>
               <FiArrowRight className={styles.exploreArrow} />
             </button>
-          </div>
-
-          {/* Quick Access Card */}
-          <div className={`${styles.quickAccessCard} ${isClassic ? styles.quickAccessCardClassic : ''}`}>
-            {isClassic && <div className={styles.quickAccessTribalStrip} aria-hidden="true" />}
-            <div className={styles.quickAccessBody}>
-              <p className={styles.quickAccessEyebrow}>QUICK ACCESS</p>
-              <div className={styles.quickAccessList}>
-                {(() => {
-                  const getDynamicQuickAccessItems = () => {
-                    const items = [];
-
-                    // 1. Admin & User Management (for users with admin/user management privileges or overrides)
-                    if (permissions.checkPermission('canManageUsers') || permissions.checkRole('admin') || permissions.checkRole('president')) {
-                      items.push({ icon: <HiCog />, label: 'Admin Dashboard', action: () => navigate('/admin') });
-                      items.push({ icon: <HiUsers />, label: 'User Management', action: () => navigate('/admin/users') });
-                    }
-
-                    // 2. Finance (for users with finance viewing/editing permission)
-                    if (permissions.checkPermission('canViewFinance')) {
-                      items.push({ icon: <HiCurrencyDollar />, label: 'Finances', action: () => navigate('/finance') });
-                    }
-
-                    // 3. Documents (for secretariat, legislative, officers or users with canExportData)
-                    if (permissions.checkPermission('canExportData')) {
-                      items.push({ icon: <HiFolder />, label: 'Documents', action: () => navigate('/documents') });
-                    }
-
-                    // 4. Inventory (for users with canManageProducts)
-                    if (permissions.checkPermission('canManageProducts')) {
-                      items.push({ icon: <HiCube />, label: 'Inventory', action: () => navigate('/inventory') });
-                    }
-
-                    // 5. Announcements (for users with canSendNotifications or Creatives)
-                    if (permissions.checkPermission('canSendNotifications') || permissions.checkPermission('canManageCreatives')) {
-                      items.push({ icon: <HiSpeakerphone />, label: 'Announcements', action: () => navigate('/announcement') });
-                    }
-
-                    // 6. Commerce Hub (management for officers with canManageOrders or /commerce access)
-                    if (permissions.checkPermission('canManageOrders') || permissions.checkRouteAccess('/commerce')) {
-                      items.push({ icon: <HiShoppingBag />, label: 'Commerce Hub', action: () => navigate('/commerce') });
-                    }
-
-                    // 7. Sections & Contributions / Roster
-                    if (permissions.checkPermission('canSubmitRoster') || permissions.checkRouteAccess('/sections-contributions')) {
-                      items.push({ icon: <HiDocumentText />, label: 'Sections & Rosters', action: () => navigate('/sections-contributions') });
-                    }
-
-                    // 8. Order Placement (student/member requisition)
-                    items.push({ icon: <HiShoppingCart />, label: 'Order Placement', action: () => navigate('/order') });
-
-                    // 9. Interactive Campus Sky Map (hidden while on standby)
-                    if (FEATURE_FLAGS.CAMPUS_MAP_ENABLED) {
-                      items.push({ icon: <HiLocationMarker />, label: 'Campus Map', action: () => navigate('/campus-map') });
-                    }
-
-                    // 10. Event Calendar
-                    items.push({ icon: <HiCalendar />, label: 'Event Calendar', action: () => scrollToSection(calendarRef) });
-
-                    // Deduplicate by label and take top 3 most relevant for the user
-                    const uniqueItems = [];
-                    const seen = new Set();
-                    for (const item of items) {
-                      if (!seen.has(item.label)) {
-                        seen.add(item.label);
-                        uniqueItems.push(item);
-                      }
-                      if (uniqueItems.length === 3) break;
-                    }
-
-                    return uniqueItems;
-                  };
-
-                  return getDynamicQuickAccessItems().map(({ icon, label, action }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      className={styles.quickAccessRow}
-                      onClick={action}
-                    >
-                      <span className={styles.quickAccessIconWrap}>{icon}</span>
-                      <span className={styles.quickAccessLabel}>{label}</span>
-                    </button>
-                  ));
-                })()}
-              </div>
-            </div>
           </div>
         </div>
 
